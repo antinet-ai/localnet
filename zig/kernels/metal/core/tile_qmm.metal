@@ -152,7 +152,7 @@ inline void tf_tq_mmas(thread simdgroup_matrix<float, 8, 8> (*P)[TJ], const thre
 template <int BITS, int BM, int BN, bool PARTIAL, bool GLU, bool MAP>
 inline void tf_tq_tile(const device bfloat* X, const device float* XS, const device uint8_t* W, const device bfloat* SC,
                        const device bfloat* BI, const device uint8_t* W2, const device bfloat* SC2,
-                       const device bfloat* BI2, const device uint* map, int K, int N, int R, device bfloat* OUT,
+                       const device bfloat* BI2, const device uint* map, int K, int N, int R, int LDY, device bfloat* OUT,
                        int rb, int nb, uint tid, uint sg, uint lane, threadgroup bfloat* xs, threadgroup bfloat* ws,
                        threadgroup float2* sb, threadgroup float* xsum) {
   // Then acc = fma(bias, xsum, fma(scale, group, acc)) per output, XS [R, K / 64] from tf_tile_xsum.
@@ -208,8 +208,8 @@ inline void tf_tq_tile(const device bfloat* X, const device float* XS, const dev
       for (int e = 0; e < 2; ++e) {
         const int row = rb + sr + 8 * i + fm, n = nb + tf_tq_col<GLU>(sc, j) + fn + e;
         if (row >= R) continue;
-        if (GLU) OUT[size_t(row) * N + n] = tf_tq_swiglu(bfloat(acc[i][0][e]), bfloat(acc[i][1][e]));
-        else OUT[size_t(row) * N + n] = bfloat(acc[i][j][e]);
+        if (GLU) OUT[size_t(row) * LDY + n] = tf_tq_swiglu(bfloat(acc[i][0][e]), bfloat(acc[i][1][e]));
+        else OUT[size_t(row) * LDY + n] = bfloat(acc[i][j][e]);
       }
 }
 
@@ -225,7 +225,23 @@ template <int BITS>
   threadgroup bfloat xs[2 * TQ * TP], ws[2 * TQN * TP];
   threadgroup float2 sb[2 * TQN];
   threadgroup float xsum[2 * TQ];
-  tf_tq_tile<BITS, TQ, TQN, false, false, false>(X, XS, W, SC, BI, W, SC, BI, nullptr, a.K, a.N, a.R, OUT,
+  tf_tq_tile<BITS, TQ, TQN, false, false, false>(X, XS, W, SC, BI, W, SC, BI, nullptr, a.K, a.N, a.R, a.N, OUT,
+                                                 int(tg.y) * TQ, int(tg.x) * TQN, tid, sg, lane, xs, ws, sb, xsum);
+}
+
+// tf_tile_qmm writing Y's rows LDY bf16 apart: q, k and v side by side in one row (ldy at buffer 7).
+template <int BITS>
+[[max_total_threads_per_threadgroup(128)]]
+[[kernel]] void tf_tile_qmm_ld(const device bfloat* X [[buffer(0)]], const device uint8_t* W [[buffer(1)]],
+                               const device bfloat* SC [[buffer(2)]], const device bfloat* BI [[buffer(3)]],
+                               constant TfTqArgs& a [[buffer(4)]], device bfloat* OUT [[buffer(5)]],
+                               const device float* XS [[buffer(6)]], constant int& ldy [[buffer(7)]],
+                               uint tid [[thread_index_in_threadgroup]], uint sg [[simdgroup_index_in_threadgroup]],
+                               uint lane [[thread_index_in_simdgroup]], uint3 tg [[threadgroup_position_in_grid]]) {
+  threadgroup bfloat xs[2 * TQ * TP], ws[2 * TQN * TP];
+  threadgroup float2 sb[2 * TQN];
+  threadgroup float xsum[2 * TQ];
+  tf_tq_tile<BITS, TQ, TQN, false, false, false>(X, XS, W, SC, BI, W, SC, BI, nullptr, a.K, a.N, a.R, ldy, OUT,
                                                  int(tg.y) * TQ, int(tg.x) * TQN, tid, sg, lane, xs, ws, sb, xsum);
 }
 
@@ -251,7 +267,7 @@ template <int BITS, bool GLU>
   // GLU: W2/SC2/BI2 are the up experts (the same shape), OUT [rows, N] their swiglu with W's gate, 16 columns a tile.
   const size_t K = size_t(a.K), N = size_t(a.N), at = e * N * (K * BITS / 8), sat = e * N * (K / 64);
   tf_tq_tile<BITS, TQ, TQN, true, GLU, true>(X, XS, W + at, SC + sat, BI + sat, W2 + at, SC2 + sat, BI2 + sat,
-                                             map + first, a.K, a.N, int(rows), OUT + first * N,
+                                             map + first, a.K, a.N, int(rows), a.N, OUT + first * N,
                                              int(item & 0xFFFFu) * TQ, int(tg.x) * (GLU ? TQN / 2 : TQN), tid, sg, lane,
                                              xs, ws, sb, xsum);
 }
@@ -289,6 +305,9 @@ template <int BITS, bool GLU>
 template [[host_name("tf_tile_qmm_q4")]] [[kernel]] decltype(tf_tile_qmm<4>) tf_tile_qmm<4>;
 template [[host_name("tf_tile_qmm_q6")]] [[kernel]] decltype(tf_tile_qmm<6>) tf_tile_qmm<6>;
 template [[host_name("tf_tile_qmm_q8")]] [[kernel]] decltype(tf_tile_qmm<8>) tf_tile_qmm<8>;
+template [[host_name("tf_tile_qmm_ld_q4")]] [[kernel]] decltype(tf_tile_qmm_ld<4>) tf_tile_qmm_ld<4>;
+template [[host_name("tf_tile_qmm_ld_q6")]] [[kernel]] decltype(tf_tile_qmm_ld<6>) tf_tile_qmm_ld<6>;
+template [[host_name("tf_tile_qmm_ld_q8")]] [[kernel]] decltype(tf_tile_qmm_ld<8>) tf_tile_qmm_ld<8>;
 template [[host_name("tf_tile_qmm_grouped_q4")]] [[kernel]] decltype(tf_tile_qmm_grouped<4, false>)
     tf_tile_qmm_grouped<4, false>;
 template [[host_name("tf_tile_qmm_grouped_glu_q4")]] [[kernel]] decltype(tf_tile_qmm_grouped<4, true>)

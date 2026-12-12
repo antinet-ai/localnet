@@ -91,10 +91,11 @@ fn sizes(c: *const cfg.Config, rows: usize) [fields.len]usize {
     const tfq5_p = if (c.weights == .tfq5) @as(usize, @min(r, 8)) * @max(max_proj, c.vocab) * 8 * 4 else 16;
     const tfq5_xr = if (c.weights == .tfq5) r * max_proj * 2 else 16;
     return .{
-        r * 4,                                       r * h * 2,                                     r * h * 2,                    r * c.qkvWidth() * 2,
-        qw,                                          qw,                                            r * h * 2,                    r * 2 * c.intermediate * 2,
-        r * c.intermediate * 2,                      @as(usize, @min(r, batch_rows)) * c.vocab * 2, if (prompt) 16 else partials, if (prompt) 16 else partials,
-        if (prompt) 16 else partials * cfg.head_dim, if (prompt) projectionBytes(c, r) else 16,     tfq5_p,                       tfq5_xr,
+        r * 4,                   r * h * 2,                                     r * h * 2, r * c.qkvWidth() * 2,
+        qw,                      qw,                                            r * h * 2, r * 2 * c.intermediate * 2,
+        // a prompt chunk keeps decode partials too: GPUs without tensor units attend its rows window_rows at a time
+        r * c.intermediate * 2,  @as(usize, @min(r, batch_rows)) * c.vocab * 2, partials,  partials,
+        partials * cfg.head_dim, if (prompt) projectionBytes(c, r) else 16,     tfq5_p,    tfq5_xr,
     };
 }
 

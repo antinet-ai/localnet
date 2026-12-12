@@ -18,6 +18,7 @@ const whole_fragments = "#define TF_TQ_WHOLE_FRAGMENTS 1\n" ++ sources.core_tile
 
 pub const Pipelines = struct {
     dense: [bit_widths.len]mtl.Pipeline,
+    dense_ld: [bit_widths.len]mtl.Pipeline,
     grouped: [bit_widths.len]mtl.Pipeline,
     grouped_glu: [bit_widths.len]mtl.Pipeline,
     twin: [bit_widths.len]mtl.Pipeline,
@@ -40,6 +41,7 @@ pub const Pipelines = struct {
         inline for (bit_widths, 0..) |bits, i| {
             const q = std.fmt.comptimePrint("_q{d}", .{bits});
             p.dense[i] = try mtl.Pipeline.init(device, lib, "tf_tile_qmm" ++ q, false);
+            p.dense_ld[i] = try mtl.Pipeline.init(device, lib, "tf_tile_qmm_ld" ++ q, false);
             p.grouped[i] = try mtl.Pipeline.init(device, lib, "tf_tile_qmm_grouped" ++ q, false);
             p.grouped_glu[i] = try mtl.Pipeline.init(device, lib, "tf_tile_qmm_grouped_glu" ++ q, false);
             p.twin[i] = try mtl.Pipeline.init(device, lib, "tf_tile_qmv" ++ q, false);
@@ -58,6 +60,7 @@ pub const Pipelines = struct {
 
     pub fn deinit(p: *Pipelines) void {
         for (p.dense) |x| x.deinit();
+        for (p.dense_ld) |x| x.deinit();
         for (p.grouped) |x| x.deinit();
         for (p.grouped_glu) |x| x.deinit();
         for (p.twin) |x| x.deinit();
@@ -120,6 +123,31 @@ pub fn encode(
     e.setPipeline(p.dense[i]);
     bind(e, m, .{ .k = @intCast(m.k), .n = @intCast(m.n), .r = @intCast(rows) }, x, x_off, y, y_off);
     e.setBuffer(sums, sums_off, 6);
+    e.dispatchGroups(.{ .width = m.n / tile, .height = (rows + tile - 1) / tile }, .{ .width = 128 });
+}
+
+/// `encode` at any K (the dense tiles stream K; only the twins stage it), y's rows `ldy` bf16 apart.
+pub fn encodeLd(
+    e: mtl.ComputeEncoder,
+    p: *const Pipelines,
+    m: Matrix,
+    x: mtl.Buffer,
+    x_off: usize,
+    sums: mtl.Buffer,
+    sums_off: usize,
+    y: mtl.Buffer,
+    y_off: usize,
+    rows: usize,
+    ldy: usize,
+) !void {
+    if (m.n == 0 or m.n % tile != 0 or m.k == 0 or m.k % 64 != 0 or m.n > std.math.maxInt(i32) or m.k > std.math.maxInt(i32) or ldy < m.n or ldy > std.math.maxInt(i32))
+        return error.UnsupportedTileShape;
+    const i = std.mem.indexOfScalar(u8, &bit_widths, m.bits) orelse return error.UnsupportedTileBits;
+    if (rows == 0 or rows > std.math.maxInt(i32)) return error.NoRows;
+    e.setPipeline(p.dense_ld[i]);
+    bind(e, m, .{ .k = @intCast(m.k), .n = @intCast(m.n), .r = @intCast(rows) }, x, x_off, y, y_off);
+    e.setBuffer(sums, sums_off, 6);
+    e.setValue(@as(i32, @intCast(ldy)), 7);
     e.dispatchGroups(.{ .width = m.n / tile, .height = (rows + tile - 1) / tile }, .{ .width = 128 });
 }
 

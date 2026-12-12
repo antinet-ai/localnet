@@ -8,6 +8,7 @@ const wts = @import("weights.zig");
 const tfq5_metal = @import("../../core/tfq5_metal.zig");
 const rows = @import("../../core/row_projection.zig");
 const affine_mm = @import("../../core/affine_mm.zig");
+const tile_qmm = @import("../../core/tile_qmm.zig");
 const mv = @import("../../core/bf16_matvec.zig");
 const Model = @import("model.zig").Model;
 const Glue = @import("model.zig").Glue;
@@ -107,6 +108,13 @@ const Enc = struct {
     /// An MLX affine W in place: the shared row kernels a window, affine_mm's tiles a prompt chunk, both at ldy.
     fn affine(x: Enc, w: rows.Weights, in: mtl.Buffer, out: mtl.Buffer, out_off: usize, n_rows: usize, ldy: usize) void {
         const e = x.e;
+        if (n_rows > st.batch_rows) if (x.m.tiles) |*tp| {
+            // before the M5: each row's group sums, then 32x32 simdgroup-matrix tiles over the codes
+            tile_qmm.encodeSums(e, tp, w.k, in, 0, x.s.wq, n_rows);
+            const m: tile_qmm.Matrix = .{ .w = w.w, .w_off = w.w_off, .scales = w.scales, .s_off = w.s_off, .biases = w.biases, .b_off = w.b_off, .n = w.n, .k = w.k, .bits = w.bits };
+            tile_qmm.encodeLd(e, tp, m, in, 0, x.s.wq, 0, out, out_off, n_rows, ldy) catch unreachable;
+            return;
+        };
         if (n_rows > st.batch_rows) {
             // each group's input sums, the bias's operand, then the codes on the tensor units
             const p = x.m.mm.?;
@@ -437,6 +445,15 @@ fn attention(x: Enc, cache: *st.Cache, i: usize, base: usize, n: usize) !void {
     const values = bo(cache.kv, cache.values(i));
     x.glue(.prep, pa, &.{ bo(s.q, base * c.qkvWidth() * 2), b(x.m.inv), A, qn, keys, values }, .{ c.heads + c.kv_heads, n, 1 }, .{ 32, 1, 1 }, true);
     const e = x.e;
+    if (n > st.window_rows and !x.m.tensor_units) {
+        // before the M5: the chunk's keys are cached above; its rows attend window_rows at a time on the decode kernels
+        var at: usize = 0;
+        while (at < n) : (at += st.window_rows) {
+            const rows_here = @min(st.window_rows, n - at);
+            try decodeAttention(x, cache, start + at, rows_here, bo(qn.buf, qn.off + at * qrow), bo(o.buf, o.off + at * qrow), keys, values);
+        }
+        return;
+    }
     if (n > st.window_rows) { // a prompt chunk: 32 rows of a head a tile, over every key the rows see
         e.setPipeline(x.m.prompt_attn);
         for ([_]B{ qn, keys, values, o }, 0..) |r, slot| e.setBuffer(r.buf, r.off, slot);
@@ -444,6 +461,15 @@ fn attention(x: Enc, cache: *st.Cache, i: usize, base: usize, n: usize) !void {
         e.dispatchGroups(mtl.Size.of((n + 31) / 32, c.heads, 1), mtl.Size.of(cfg.head_dim / 64 * 32, 1, 1));
         return;
     }
+    try decodeAttention(x, cache, start, n, qn, o, keys, values);
+}
+
+/// `n` rows (at most window_rows) at position `start` attending every cached key up to their own places.
+fn decodeAttention(x: Enc, cache: *st.Cache, start: usize, n: usize, qn: B, o: B, keys: B, values: B) !void {
+    const s = x.s;
+    const c = &x.m.config;
+    const e = x.e;
+    const nr: u32 = @intCast(n);
     // decode rows: a key head's query heads a threadgroup over fixed key blocks at absolute places, then the merge
     const chunk = st.chunk(cache.capacity);
     const blocks = (start + n - 1) / chunk + 1;

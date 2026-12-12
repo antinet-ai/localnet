@@ -11,6 +11,7 @@ const tfq5_metal = @import("../../core/tfq5_metal.zig");
 const tfq5_store = @import("../../core/tfq5_metal_store.zig");
 const rows = @import("../../core/row_projection.zig");
 const affine_mm = @import("../../core/affine_mm.zig");
+const tile_qmm = @import("../../core/tile_qmm.zig");
 const weights = @import("weights.zig");
 const contracts = @import("contracts.zig");
 const st = @import("state.zig");
@@ -48,6 +49,8 @@ pub const Model = struct {
     /// An MLX checkpoint's projections: the shared row kernels a window, affine_mm at its width a prompt chunk.
     rows: ?rows.Pipelines,
     mm: ?affine_mm.Pipes,
+    /// Without tensor units, an MLX checkpoint's prompt chunks on 32x32 simdgroup-matrix tiles (4, 6 or 8 bits, groups of 64).
+    tiles: ?tile_qmm.Pipelines = null,
 
     pub fn load(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !*Model {
         return loadOn(gpa, io, dir, null);
@@ -165,6 +168,7 @@ pub const Model = struct {
         errdefer r.deinit();
         if (!m.tensor_units) {
             m.rows = r;
+            if (width.group == 64 and std.mem.indexOfScalar(u8, &tile_qmm.bit_widths, width.bits) != null) m.tiles = try tile_qmm.Pipelines.load(m.device);
             return;
         }
         const text = try affine_mm.source(m.device, gpa, .{ .bits = width.bits, .group = width.group });
@@ -184,7 +188,7 @@ pub const Model = struct {
 
     /// The most rows one forward may take: a prompt chunk on the tensor units, else a decode window.
     pub fn promptRows(m: *const Model) usize {
-        return if (m.tensor_units) st.prompt_rows else st.window_rows;
+        return if (m.tensor_units or m.tiles != null) st.prompt_rows else st.window_rows;
     }
 
     pub fn pipe(m: *const Model, g: Glue) mtl.Pipeline {
@@ -198,6 +202,7 @@ pub const Model = struct {
     pub fn deinit(m: *Model) void {
         if (m.head_norm) |p| p.deinit();
         if (m.mm) |pipes| for (pipes) |p| p.deinit();
+        if (m.tiles) |*p| p.deinit();
         if (m.rows) |*r| r.deinit();
         m.inv.deinit();
         if (m.tensor_units) for (m.gemm) |row| for (row) |p| p.deinit();
