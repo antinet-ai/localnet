@@ -1,0 +1,17 @@
+.{
+    .name = .lnet,
+    .version = "0.1.0",
+    .fingerprint = 0x5d1f5b4abdc55800,
+    .minimum_zig_version = "0.17.0",
+    .dependencies = .{},
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        ".zig-version",
+        "zig",
+        "engines/mlx_lnet",
+        "tools/release",
+        "packaging",
+        "LICENSE",
+    },
+}
