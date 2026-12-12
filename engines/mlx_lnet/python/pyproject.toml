@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mlx-tf"
+version = "0.4.0"
+description = "LocalNet mlx_lnet — Universal Bare-Metal Apple Silicon LLM & VLM Engine + Native TFQ (Zero Apple MLX)"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.10"
+
+[project.scripts]
+"mlx-tf" = "mlx_lnet.generate:main"
+"mlx-tf-serve" = "mlx_lnet.server:main"
+"mlx-tf-convert" = "mlx_lnet.convert:main"
