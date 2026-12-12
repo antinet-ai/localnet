@@ -1,0 +1,9 @@
+//! Nemotron-Labs Dory 1.0 (a looped nGPT stack) on CUDA: config, weights, schedule, memory, float64 reference.
+
+pub const config = @import("config.zig");
+pub const Config = config.Config;
+pub const names = @import("names.zig");
+pub const schedule = @import("schedule.zig");
+pub const memory = @import("memory.zig");
+/// The float64 forward the kernels and the CUDA model are checked against.
+pub const ref = @import("ref.zig");
