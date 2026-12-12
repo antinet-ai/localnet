@@ -10,8 +10,8 @@
         ".zig-version",
         "zig",
         "engines/mlx_lnet",
-        "tools/release",
-        "packaging",
+        "release",
+        "monitoring",
         "LICENSE",
     },
 }

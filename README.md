@@ -1,11 +1,14 @@
 # lnet
 
-LocalNet is Antinet's inference engine for Apple Silicon Macs that runs Metal kernels on the Mac's own GPU, It serves an OpenAI compatible HTTP endpoint and targets Turkish and Ghanaian language & speech  models
-
+Localnet is an inference engine for Apple Silicon Mac, It loads a model, runs it on the Mac's GPU through Metal and serves an OpenAI compatible HTTP endpoint.
 
 ## Quick start
 
-Needs a Mac with Apple Silicon, Xcode with its Metal Toolchain (`xcodebuild -downloadComponent MetalToolchain`) and exactly Zig 0.17.0.
+You need a Mac with Apple Silicon, Xcode with its Metal Toolchain and Zig 0.17.0.
+
+```bash
+xcodebuild -downloadComponent MetalToolchain
+```
 
 ```bash
 zig build native
@@ -15,7 +18,9 @@ zig build native
 ./zig-out/native/bin/lnet start --check
 ```
 
-`start --check` picks a catalog model that fits the Mac, serves it, sends one test prompt, prints the reply and stops. To chat with a model in the terminal:
+`start --check` picks a catalog model that fits the Mac and serves it. It sends one test prompt, prints the reply and stops.
+
+To chat with a model in the terminal:
 
 ```bash
 ./zig-out/native/bin/lnet chat <model>
@@ -23,19 +28,22 @@ zig build native
 
 ## Repository
 
-| Path | Explanation |
+| Path | What it is |
 |---|---|
 | `zig/build/` | The build graph |
 | `zig/src/` | The engine: loaders, tokenizers, model families, scheduler, HTTP server and CLI |
 | `zig/kernels/` | The Metal GPU kernels |
-| `engines/` | The MLX reference path |
-| `tools/` | Benchmarks, conformance checks and release scripts |
-| `security/` | Threat model and security bug process |
-
-
+| `engines/` | The MLX reference engine |
+| `tools/` | Benchmarks & conformance checks |
+| `release/` | How to build and check the release archive, its scripts and the runtime file shipped in it |
+| `monitoring/` | A Grafana dashboard for `lnet`'s metrics |
+| `security/`,  | Threat model and security bug process |
 
 ## Documentation
 
-- `AGENTS.md`: the rules and the one command for each CI gate.
-- `security/threat-model.md`: who could attack lnet, how, and what stops them.
+- [agents.md](agents.md): the project rules and the command for each CI gate.
+- [release/README.md](release/README.md): how to build and check a release archive.
+- [release/runtime.md](release/runtime.md): what the `lnet` binary needs at run time.
+- [security/threat-model.md](security/threat-model.md): who could attack `lnet`, how, and what stops them.
+- [security.md](security.md): how to report a security bug.
 - Licence: MIT, in [LICENSE](LICENSE).

@@ -74,7 +74,7 @@ def main():
         cases.append((fixture["name"], np.array(ids, np.uint32)))
     text = (ROOT / "CONTRIBUTING.md").read_text()
     cases.append(("public-contribution-guide-512", np.array(tok.encode(text)[:512], np.uint32)))
-    text = (ROOT / "CHANGELOG.md").read_text()
+    text = (ROOT / "changelog.md").read_text()
     cases.append(("public-changelog-2048", np.array(tok.encode(text)[:2048], np.uint32)))
     report = dict(mlx=importlib.metadata.version("mlx"), mlx_lm=importlib.metadata.version("mlx-lm"), fixtures=[])
     for name, ids in cases:

@@ -11,10 +11,10 @@ import sys
 import tarfile
 import tempfile
 
-root = Path(__file__).resolve().parents[2]
+root = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--path-checker", type=Path, required=True)
-parser.add_argument("script", nargs="?", type=Path, default=root / "tools/release/package.sh")
+parser.add_argument("script", nargs="?", type=Path, default=root / "release/package.sh")
 options = parser.parse_args()
 script = options.script.resolve()
 (root / ".zig-cache").mkdir(exist_ok=True)
@@ -34,7 +34,7 @@ overlay = receipt / "overlay"
 
 def command(extra=None):
     args = ["sh", str(script), version, "macos-arm64", str(binary), str(root / "LICENSE"),
-            str(root / "packaging/RUNTIME.md"), str(output),
+            str(root / "release/runtime.md"), str(output),
             f"--path-checker={options.path_checker.resolve()}", f"--build-root={root}"]
     if extra is not None:
         args.append(f"--overlay={extra}")
@@ -90,7 +90,7 @@ def archive_case(label, member_name, data=b"clean payload\n", target="", kind=ta
         tar.addfile(member, io.BytesIO(data) if kind == tarfile.REGTYPE else None)
     return fixture
 
-archive_checker = root / "tools/release/check_archive.py"
+archive_checker = root / "release/check_archive.py"
 cases = [
     (archive_case("clean", "package/LICENSES/example.txt"), 0),
     (archive_case("private-name", str(root) + "/zig/kernels/metal/source.metal"), 1),

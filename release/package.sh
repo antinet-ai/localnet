@@ -32,7 +32,7 @@ mkdir -p "$stage/bin" "$stage/lib"
 cp "$binary" "$stage/bin/lnet"
 chmod 755 "$stage/bin/lnet"
 cp "$license" "$stage/LICENSE"
-cp "$runtime" "$stage/RUNTIME.md"
+cp "$runtime" "$stage/runtime.md"
 printf '%s\n' "$version" > "$stage/VERSION"
 if [ -n "$overlay" ]; then
     [ -z "$(find "$overlay" -type l -print)" ] || { echo 'overlay input must not contain symlinks' >&2; exit 1; }

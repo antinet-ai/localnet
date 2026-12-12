@@ -9,11 +9,10 @@ binds and section shapes for all four.
 
 The files are byte-identical copies of `fixtures/h14-anec/<name>/program-0.anec`
 in `joshuaswarren/omarchy-ane` (added there at 4431ca1d for `add` and e3ca738c
-for the other three). That repository is MIT-licensed (upstream libane lineage
-© 2022 Eileen Yoon; additions © 2026 Joshua Warren), so these fixtures and the
+for the other three). That repository is MIT-licensed, so these fixtures and the
 `libane/ane_m2.c` program builder the parser ports (an original addition to
 that repository at commit 8a4379e0 — upstream `eiln/ane` has no `ane_m2.c`)
-are reusable under MIT terms with the copyright notice preserved.
+are reusable under MIT terms.
 
 ## How each program was produced
 

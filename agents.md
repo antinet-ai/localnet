@@ -1,6 +1,6 @@
 # lnet
 
-lnet (LocalNet) is Antinet's inference engine for Apple Silicon Macs: one Zig binary that loads a model, runs it on the Mac's GPU through Metal and serves an OpenAI-compatible API on that machine. Its model work targets Turkish and Ghanaian language models. It runs only on Macs with Apple Silicon (M1 to M5). Antinet's other engines are anet (industrial edge) and cnet (compute platform); the commands are `anet`, `cnet` and `lnet`.
+lnet (LocalNet) is Antinet's inference engine for Apple Silicon Macs: one Zig binary that loads a model, runs it on the Mac's GPU through Metal and serves an OpenAI-compatible API on that machine.
 
 ## Standard
 
@@ -10,7 +10,7 @@ This project conforms to **standardnet 1.3.0** (https://github.com/antinet-ai/st
 |---|---|
 | Profiles | site, build |
 | Languages | Zig, Metal Shading Language, TypeScript, Python, shell |
-| Deviations | `DEVIATIONS.md` |
+| Deviations | `deviations.md` |
 
 ## Rules for every change
 
@@ -19,12 +19,12 @@ This project conforms to **standardnet 1.3.0** (https://github.com/antinet-ai/st
 - No outbound connections, no code from data, signed models only (`core/principles.md`).
 - No comments except non-obvious context; no summary documents (CODE-21, DOC-9).
 - Commit messages: `add:`, `enhance:`, `fix:` or `remove:` plus two or three words; no attribution of any kind, trailer or credit line (REPO-7, REPO-9). Pull requests merge as `merge pr (#N)` (REPO-19).
-- Record every failing thing you find in `TODO.md` (REPO-14).
+- Record every failing thing you find in `todo.md` (REPO-14).
 - Never name where imported code came from, in code, comments, docs or commit messages (DOC-8).
 
 ## Commands
 
-One command per CI gate (REPO-18), run from the repository root on an Apple Silicon Mac with Xcode and Zig 0.17. Gates marked "not wired" have no command yet; each is an open item in `TODO.md`.
+One command per CI gate (REPO-18), run from the repository root on an Apple Silicon Mac with Xcode and Zig 0.17. Gates marked "not wired" have no command yet; each is an open item in `todo.md`.
 
 | Gate | Command |
 |---|---|

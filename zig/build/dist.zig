@@ -33,7 +33,7 @@ pub fn server(b: *std.Build, target: std.Build.ResolvedTarget, ids: *std.Build.M
 pub fn targets(b: *std.Build, ids: *std.Build.Module, options: *std.Build.Step.Options, version: ?[]const u8, xgrammar: ?[]const u8) void {
     const privacy = @import("release_privacy.zig").checker(b);
     const package_tests = b.addSystemCommand(&.{"python3"});
-    package_tests.addFileArg(b.path("tools/release/check_package.py"));
+    package_tests.addFileArg(b.path("release/check_package.py"));
     package_tests.addPrefixedFileArg("--path-checker=", privacy.getEmittedBin());
     package_tests.has_side_effects = true;
     b.step("test-dist-package", "CPU regression for repeated same-version archives").dependOn(&package_tests.step);
@@ -56,11 +56,11 @@ pub fn targets(b: *std.Build, ids: *std.Build.Module, options: *std.Build.Step.O
         const target = b.resolveTargetQuery(p.query);
         const exe = server(b, target, ids, options, sdk);
         const pack = b.addSystemCommand(&.{"sh"});
-        pack.addFileArg(b.path("tools/release/package.sh"));
+        pack.addFileArg(b.path("release/package.sh"));
         pack.addArgs(&.{ version.?, p.label });
         pack.addArtifactArg(exe);
         pack.addFileArg(b.path("LICENSE"));
-        pack.addFileArg(b.path("packaging/RUNTIME.md"));
+        pack.addFileArg(b.path("release/runtime.md"));
         const archives = pack.addOutputDirectoryArg("archives");
         pack.addPrefixedFileArg("--path-checker=", privacy.getEmittedBin());
         pack.addArg(b.fmt("--build-root={s}", .{@import("release_privacy.zig").absoluteRoot(b)}));
@@ -72,7 +72,7 @@ pub fn targets(b: *std.Build, ids: *std.Build.Module, options: *std.Build.Step.O
         step.dependOn(&b.addInstallDirectory(.{ .source_dir = archives, .install_dir = .prefix, .install_subdir = "dist" }).step);
         const check = b.addSystemCommand(&.{"sh"});
         check.has_side_effects = true;
-        check.addFileArg(b.path("tools/release/smoke.sh"));
+        check.addFileArg(b.path("release/smoke.sh"));
         check.addFileArg(archives.path(b, b.fmt("lnet-{s}-{s}.tar.gz", .{ version.?, p.label })));
         check.addArg(version.?);
         smoke.dependOn(&check.step);

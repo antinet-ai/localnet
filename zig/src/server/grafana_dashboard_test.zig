@@ -1,10 +1,10 @@
-//! packaging/grafana/lnet-engine.json queries only the lnet: families that metrics.zig writes.
+//! monitoring/grafana/lnet-engine.json queries only the lnet: families that metrics.zig writes.
 const std = @import("std");
 const json = @import("json");
 const Allocator = std.mem.Allocator;
 const Names = std.StringHashMapUnmanaged(void);
 
-const dashboard_path = "packaging/grafana/lnet-engine.json";
+const dashboard_path = "monitoring/grafana/lnet-engine.json";
 const metrics_path = "zig/src/server/metrics.zig";
 
 /// PromQL functions, aggregations and keywords the dashboard may use; any other word must be a metric.
