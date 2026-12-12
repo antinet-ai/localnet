@@ -66,6 +66,10 @@ pub const qualified = [_]Qualified{
     .{ .name = "Nanbeige4.3-33B", .role = .served, .weights = .bf16, .drafted = true, .hidden = 7168, .intermediate = 22016, .layers = 52, .heads = 56, .kv_heads = 8, .vocab = 166912, .theta = 120000000, .context = 524288 },
     .{ .name = "Nanbeige4.3-33B-INT4", .role = .served, .weights = .int4_g32, .drafted = false, .hidden = 7168, .intermediate = 22016, .layers = 52, .heads = 56, .kv_heads = 8, .vocab = 166912, .theta = 120000000, .context = 524288 },
     // its drafts are checked by the served model's windows, its own logits not against HF
+    // Bilge-9B-Base (Qwen3 dense): BF16 as published and the MLX 4- and 8-bit copies converted from it
+    .{ .name = "Bilge-9B-Base", .role = .served, .weights = .bf16, .drafted = false, .hidden = 4096, .intermediate = 14336, .layers = 36, .heads = 32, .kv_heads = 8, .vocab = 144000, .theta = 1000000, .context = 40960, .eps = 1e-6 },
+    .{ .name = "Bilge-9B-Base-4bit", .role = .served, .weights = .mlx_q4_g64, .drafted = false, .hidden = 4096, .intermediate = 14336, .layers = 36, .heads = 32, .kv_heads = 8, .vocab = 144000, .theta = 1000000, .context = 40960, .eps = 1e-6 },
+    .{ .name = "Bilge-9B-Base-8bit", .role = .served, .weights = .mlx_q8_g64, .drafted = false, .hidden = 4096, .intermediate = 14336, .layers = 36, .heads = 32, .kv_heads = 8, .vocab = 144000, .theta = 1000000, .context = 40960, .eps = 1e-6 },
     .{ .name = "Nanbeige4.1-3B", .role = .drafter, .weights = .bf16, .drafted = false, .hidden = 2560, .intermediate = 10496, .layers = 32, .heads = 20, .kv_heads = 4, .vocab = 166144, .theta = 70000000, .context = 262144 },
 };
 
@@ -93,6 +97,8 @@ pub const Config = struct {
     tied: bool = false,
     /// Qwen2 TFQ5 checkpoints carry additive Q/K/V attention biases.
     attention_bias: bool = false,
+    /// Qwen3: an RMS norm over each query and key head before RoPE (q_norm, k_norm).
+    qk_norm: bool = false,
     eos: [max_eos]u32 = @splat(0),
     eos_count: usize = 0,
 
@@ -206,6 +212,22 @@ fn size(o: std.json.ObjectMap, key: []const u8) Error!usize {
     return if (v > 0) @intCast(v) else error.UnsupportedLlamaGeometry;
 }
 
+/// Qwen3's layout this forward runs: no sliding window, every layer full attention.
+fn qwen3Layers(root: std.json.ObjectMap) Error!void {
+    if (isTrue(root, "use_sliding_window")) return error.UnsupportedLlamaSlidingWindow;
+    const types = root.get("layer_types") orelse return;
+    if (types != .array) return error.BadLlamaConfig;
+    for (types.array.items) |t| if (!isString(t, "full_attention")) return error.UnsupportedLlamaSlidingWindow;
+}
+
+/// rope_parameters (newer transformers): its theta, the default type only; null when absent.
+fn ropeParameterTheta(root: std.json.ObjectMap) Error!?std.json.Value {
+    const v = root.get("rope_parameters") orelse return null;
+    const r = try object(v);
+    if (r.get("rope_type")) |kind| if (!isString(kind, "default")) return error.UnsupportedLlamaRotary;
+    return r.get("rope_theta") orelse error.UnsupportedLlamaRotary;
+}
+
 /// rope_scaling: absent, null, the default type by either name, or Llama 3's; any other type is refused.
 fn rotary(o: std.json.ObjectMap) Error!?Llama3 {
     const v = o.get("rope_scaling") orelse return null;
@@ -261,7 +283,10 @@ pub fn parse(gpa: std.mem.Allocator, bytes: []const u8) Error!Config {
     const root = try object(parsed.value);
     // MistralForCausalLM is LlamaForCausalLM with an optional sliding window, which the family does not run
     const mistral = isString(root.get("model_type"), "mistral");
-    if (!mistral and !isString(root.get("model_type"), "llama")) return error.BadLlamaConfig;
+    // Qwen3ForCausalLM is this forward plus per-head Q/K norms, its RoPE theta under rope_parameters
+    const qwen3 = isString(root.get("model_type"), "qwen3");
+    if (!mistral and !qwen3 and !isString(root.get("model_type"), "llama")) return error.BadLlamaConfig;
+    if (qwen3) try qwen3Layers(root);
     if (mistral and !isNull(root, "sliding_window")) return error.UnsupportedLlamaSlidingWindow;
     if (isTrue(root, "attention_bias") or isTrue(root, "mlp_bias")) return error.UnsupportedLlamaGeometry;
     if (root.get("hidden_act")) |act| if (!isString(act, "silu")) return error.UnsupportedLlamaGeometry;
@@ -275,10 +300,11 @@ pub fn parse(gpa: std.mem.Allocator, bytes: []const u8) Error!Config {
         .kv_heads = 0,
         .vocab = try size(root, "vocab_size"),
         .eps = @floatCast(try number(root.get("rms_norm_eps") orelse return error.BadLlamaConfig)),
-        .theta = try number(root.get("rope_theta") orelse .{ .float = 10000.0 }),
+        .theta = try number(root.get("rope_theta") orelse try ropeParameterTheta(root) orelse std.json.Value{ .float = 10000.0 }),
         .context = 0,
         .weights = weights,
         .tied = isTrue(root, "tie_word_embeddings"),
+        .qk_norm = qwen3,
     };
     const kv_heads = try integerOr(root, "num_key_value_heads", @intCast(c.heads));
     if (kv_heads < 1 or kv_heads > c.heads) return error.UnsupportedLlamaGeometry;

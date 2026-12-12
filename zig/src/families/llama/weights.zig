@@ -277,6 +277,8 @@ pub fn load(gpa: std.mem.Allocator, c: anytype, f: *const cfg.Config) !Weights {
                 .k = try proj.get(a, "k_proj", f.kvWidth(), h),
                 .v = try proj.get(a, "v_proj", f.kvWidth(), h),
                 .o = try proj.get(a, "o_proj", h, f.queryWidth()),
+                .q_norm = if (f.qk_norm) try norm(c, cfg.head_dim, a, "q_norm.weight") else null,
+                .k_norm = if (f.qk_norm) try norm(c, cfg.head_dim, a, "k_norm.weight") else null,
             },
             .mlp = .{
                 .gate = try proj.get(m, "gate_proj", f.intermediate, h),

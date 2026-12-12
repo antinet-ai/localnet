@@ -44,7 +44,7 @@ pub const Engine = struct {
         if (e.window != 0 or window == 0 or window > e.m.spec.max_positions) return error.BadWindow;
         e.scratch = try st.Scratch.init(e.model.device, &e.model.config, st.batch_rows);
         errdefer e.scratch.deinit();
-        e.prompt = try st.Scratch.init(e.model.device, &e.model.config, st.prompt_rows);
+        e.prompt = try st.Scratch.init(e.model.device, &e.model.config, e.model.promptRows());
         errdefer e.prompt.deinit();
         e.cache = try st.Cache.init(e.model.device, &e.model.config, window);
         e.window = window;
@@ -56,7 +56,7 @@ pub const Engine = struct {
             e.cache.len = 0;
             var at = begin;
             while (at < end) {
-                const n = @min(st.prompt_rows, end - at);
+                const n = @min(e.model.promptRows(), end - at);
                 const scratch = if (n <= st.batch_rows) &e.scratch else &e.prompt;
                 try forward.runHidden(e.model, scratch, &e.cache, tokens[at..][0..n]);
                 e.cache.len += n;

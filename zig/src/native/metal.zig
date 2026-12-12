@@ -131,7 +131,11 @@ pub fn open(a: Allocator, gpa: Allocator, io: std.Io, o: api.Open, problem: *[]c
         problem.* = why;
         return null;
     }
-    if (std.mem.eql(u8, o.model_type, "qwen3")) return @import("qwen3_metal.zig").open(a, gpa, io, o, problem);
+    if (std.mem.eql(u8, o.model_type, "qwen3")) {
+        // a sentence-transformers head (1_Pooling or 1_LogitScore) is an embedding or reranker; without one, text generation
+        if (!qwen3Head(io, o.dir)) return @import("llama.zig").open(a, gpa, io, o, problem);
+        return @import("qwen3_metal.zig").open(a, gpa, io, o, problem);
+    }
     if (std.mem.eql(u8, o.model_type, "mistral_contrastive")) return @import("mistral_contrastive_metal.zig").open(a, gpa, io, o, problem);
     if (std.mem.eql(u8, o.model_type, "hy_v4_flash")) return @import("hy4_metal.zig").open(a, gpa, io, o, problem);
     const dense = q27_eng.isSenseNova(o.model_type) or q27_eng.ownsQwen27(a, io, o.model_type, o.dir);
@@ -592,4 +596,15 @@ test "--hc-cascade and --hc-cascade-mode are refused by non-Qwen4 Metal families
 
 test "HC-Cascade Metal refusal: early and post-qwen4 families" {
     try @import("loops_open_test.zig").checkHcCascadeRefusals(earlyHcCascadeRefusal, refusal);
+}
+
+/// Whether a Qwen3 folder declares a sentence-transformers head: 1_Pooling (embeddings) or 1_LogitScore (reranking).
+fn qwen3Head(io: std.Io, dir: []const u8) bool {
+    var d = std.Io.Dir.cwd().openDir(io, dir, .{}) catch return false;
+    defer d.close(io);
+    for ([_][]const u8{ "1_Pooling/config.json", "1_LogitScore/config.json" }) |name| {
+        d.access(io, name, .{}) catch continue;
+        return true;
+    }
+    return false;
 }

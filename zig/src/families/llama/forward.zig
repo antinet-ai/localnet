@@ -273,7 +273,7 @@ pub fn runPartial(
 fn runImpl(m: *const Model, s: *st.Scratch, segments: []const Segment, ids: []const u32, out: Out, comptime hidden_only: bool) !void {
     const n = ids.len;
     const c = &m.config;
-    if (n == 0 or n > s.rows or (out.all and n > st.batch_rows) or (!out.all and segments.len != 1)) return error.LlamaRowsExceeded;
+    if (n == 0 or n > s.rows or n > m.promptRows() or (out.all and n > st.batch_rows) or (!out.all and segments.len != 1)) return error.LlamaRowsExceeded;
     var total: usize = 0;
     for (segments) |seg| {
         if (seg.rows == 0 or seg.cache.len + seg.rows > seg.cache.capacity) return error.LlamaContextFull;
@@ -394,7 +394,7 @@ fn layer(x: Enc, segments: []const Segment, l: wts.Layer, i: usize, n: usize, co
         const pa = PArgs{ .rows = nr, .heads = @intCast(c.heads), .kv_heads = @intCast(c.kv_heads), .pos = 0, .stride = @intCast(qkvw) };
         x.glue(.add_qkv_bias, pa, &.{ b(s.q), t(qb), t(l.attn.k_bias.?), t(l.attn.v_bias.?), A }, .{ qkvw, n, 1 }, .{ 256, 1, 1 }, false);
     }
-    if (head_norm) {
+    if (head_norm or x.m.head_norm != null) {
         const HArgs = extern struct { rows: u32, heads: u32, kv_heads: u32, stride: u32, eps: f32 };
         x.e.setPipeline(x.m.head_norm.?);
         x.e.setBuffer(s.q, 0, 0);

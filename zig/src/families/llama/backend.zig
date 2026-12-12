@@ -53,7 +53,7 @@ pub const Metal = struct {
         errdefer gpa.destroy(out);
         var scratch = try st.Scratch.init(model.device, &model.config, st.batch_rows);
         errdefer scratch.deinit();
-        var prompt = try st.Scratch.init(model.device, &model.config, st.prompt_rows);
+        var prompt = try st.Scratch.init(model.device, &model.config, model.promptRows());
         errdefer prompt.deinit();
         const tokens = try model.device.buffer(ring * 4, mtl.ResourceOptions.shared);
         errdefer tokens.deinit();
@@ -177,7 +177,7 @@ pub const Metal = struct {
         const base = cache.len;
         var at: usize = 0;
         while (at < ids.len) {
-            var end = @min(ids.len, at + st.prompt_rows);
+            var end = @min(ids.len, at + self.model.promptRows());
             if (stream) |sm| {
                 try checkCancelled(sm, cache.len);
                 for (sm.chunks) |x| if (x > base + at and x < base + end) {
