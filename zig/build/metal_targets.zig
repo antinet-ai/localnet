@@ -35,6 +35,15 @@ fn hasMetalCompiler(b: *std.Build) bool {
     return false;
 }
 
+/// Whether Xcode's offline Metal compiler accepts the packed kernels' uint4b_format (Xcode 26.2 does not).
+fn packedCompiles(b: *std.Build, metal_std: []const u8) bool {
+    b.graph.poisonCache(); // updating Xcode changes the answer
+    const probe = b.root.joinString(b.allocator, nemotron_packed[0]) catch @panic("OOM");
+    if (b.runFallible(&.{ "xcrun", "-sdk", "macosx", "metal", b.fmt("-std={s}", .{metal_std}), "-fsyntax-only", probe }, .{ .stderr_behavior = .ignore }) == .success) return true;
+    std.log.warn("Xcode's Metal compiler refuses uint4b_format: Nemotron's prebuilt packed kernels are left out; Macs whose own Metal compiler also refuses it stop Nemotron with PrebuiltMetallibMissing (update Xcode to build them)", .{});
+    return false;
+}
+
 pub fn metallib(b: *std.Build, name: []const u8, sources: []const []const u8, flags: []const []const u8) std.Build.LazyPath {
     const link = b.addSystemCommand(&.{ "xcrun", "-sdk", "macosx", "metallib", "-o" });
     const out = link.addOutputFileArg(b.fmt("{s}.metallib", .{name}));
@@ -188,8 +197,9 @@ pub fn metalTargets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: s
     const sources = mods.sources;
     // Nemotron's packed kernels, compiled offline and embedded: the runtime fallback when this macOS's compiler...
     const packed_lib = metallib(b, "nemotron_packed", &nemotron_packed, &mlx_flags);
-    b.getInstallStep().dependOn(&b.addInstallFile(packed_lib, "lib/nemotron_packed.metallib").step);
-    sources.addImport("nemotron_packed_metallib", embedded(b, if (shaders) packed_lib else no_shaders, "nemotron_packed.metallib"));
+    const packed_ok = shaders and packedCompiles(b, metal_std);
+    if (packed_ok) b.getInstallStep().dependOn(&b.addInstallFile(packed_lib, "lib/nemotron_packed.metallib").step);
+    sources.addImport("nemotron_packed_metallib", embedded(b, if (packed_ok) packed_lib else no_shaders, "nemotron_packed.metallib"));
     const engine = mods.engine;
     // FlashNext's CPU contracts, with the family module's imports so the replay graph type-checks
     const flash_host = b.addTest(.{ .root_module = b.createModule(.{
@@ -507,7 +517,8 @@ pub fn distMetalServer(b: *std.Build, target: std.Build.ResolvedTarget, draft_id
     const m = metalEngineModules(b, target, .fast, draft_ids);
     // the release binary embeds the same prebuilt packed-kernel metallib as the development build
     const flags = [_][]const u8{ b.fmt("-std={s}", .{mlxMetalStd(b)}), "-fmetal-math-mode=safe", "-fmetal-math-fp32-functions=fast" };
-    m.sources.addImport("nemotron_packed_metallib", embedded(b, metallib(b, "nemotron_packed", &nemotron_packed, &flags), "nemotron_packed.metallib"));
+    const packed_lib = if (packedCompiles(b, mlxMetalStd(b))) metallib(b, "nemotron_packed", &nemotron_packed, &flags) else b.addWriteFiles().add("no-packed.metallib", "");
+    m.sources.addImport("nemotron_packed_metallib", embedded(b, packed_lib, "nemotron_packed.metallib"));
     // An explicit deployment target is a cross-build even on macOS. Supply the SDK search paths.
     m.metal.addSystemFrameworkPath(b.graph.cwdRelativePath(b.pathJoin(&.{ sdk, "System/Library/Frameworks" })));
     m.metal.addLibraryPath(b.graph.cwdRelativePath(b.pathJoin(&.{ sdk, "usr/lib" })));
