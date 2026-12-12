@@ -87,7 +87,7 @@ pub fn over(prompt: usize, max_out: i64, window: i64, at: CompactAt) bool {
 /// The reply tokens a request asks for, else the server's default.
 pub fn wanted(srv: *Server, input: chat.Input) i64 {
     if (input.max_tokens) |m| if (m != 0) return m;
-    return srv.config.default_max_tokens;
+    return srv.config.default_max_tokens orelse 0; // no default: the reply takes whatever room the prompt leaves
 }
 
 fn chunkRoom(window: i64, at: CompactAt) usize {

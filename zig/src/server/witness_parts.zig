@@ -126,7 +126,7 @@ pub fn preparation(a: Allocator, config: Config, text: model_text.Text) ![32]u8 
     var h = Sha256.init(.{});
     h.update("preparation-v1");
     var buf: [64]u8 = undefined;
-    const numbers = [_]i64{ config.default_max_tokens, config.thinking_budget, config.thinking_reserve, config.seed_salt };
+    const numbers = [_]i64{ config.default_max_tokens orelse -1, config.thinking_budget, config.thinking_reserve, config.seed_salt };
     for (numbers) |n| field(&h, try std.fmt.bufPrint(&buf, "{d}", .{n}));
     const flags = [_]bool{ config.enable_thinking, config.loop_guard, config.loop_stop, config.use_drafts, config.prompt_seed };
     for (flags) |f| field(&h, if (f) "1" else "0");

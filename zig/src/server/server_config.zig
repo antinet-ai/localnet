@@ -25,7 +25,7 @@ pub const Config = struct {
     model_ids: []const []const u8,
     /// Ids a request may name for background priority by default (--name-priority); each is in model_ids.
     background_ids: []const []const u8 = &.{},
-    default_max_tokens: i64 = 4096,
+    default_max_tokens: ?i64 = null, // a request without max_tokens; null: the reply runs until the model stops or the context is full
     /// --clamp-max-tokens: cap explicit max_tokens to remaining context room when at least one reply token fits.
     clamp_max_tokens: bool = false,
     enable_thinking: bool = true,

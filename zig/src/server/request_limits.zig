@@ -9,10 +9,10 @@ pub const Limits = struct {
     images: ?u32, // images.zig's refusal: info.vision.max_images (--vision-max-images); null: no image input
     videos: ?u32, // images.zig's refusal: info.vision.video.max_videos; null: no video input
     context_window: u32, // chat.zig's refusal: info.context_window, prompt plus reply tokens; 0: unknown, not checked
-    default_output_tokens: i64, // a request without max_tokens (--max-tokens): a default, not a limit
+    default_output_tokens: ?i64, // a request without max_tokens (--max-tokens): a default, not a limit; null: to the end of the context
     tool_choice_required: bool, // checkFeatures: tool_choice "required" or a named function needs .structures
 
-    pub fn of(info: api.Info, default_max_tokens: i64) Limits {
+    pub fn of(info: api.Info, default_max_tokens: ?i64) Limits {
         const v = info.vision;
         return .{
             .images = if (v) |x| x.max_images else null,
@@ -35,7 +35,7 @@ pub const Limits = struct {
         try o.put(a, "max_videos_per_request", try optional(a, l.videos));
         try o.put(a, "context_window", try optional(a, if (l.context_window > 0) l.context_window else null));
         try o.put(a, "max_output_tokens", try optional(a, l.outputTokens()));
-        try o.put(a, "default_output_tokens", try json.intValue(a, l.default_output_tokens));
+        try o.put(a, "default_output_tokens", if (l.default_output_tokens) |n| try json.intValue(a, n) else .null);
         try o.put(a, "tools", .{ .bool = true });
         try o.put(a, "tool_choice_required", .{ .bool = l.tool_choice_required });
         return .{ .object = o };
@@ -51,7 +51,8 @@ pub const Limits = struct {
         if (l.context_window > 0) try w.print("{d} tokens", .{l.context_window}) else try w.writeAll("unknown (not checked)");
         try w.writeAll("; reply at most ");
         if (l.outputTokens()) |n| try w.print("{d} tokens", .{n}) else try w.writeAll("unchecked");
-        try w.print(" ({d} without max_tokens); tools accepted, tool_choice \"required\" {s}", .{ l.default_output_tokens, if (l.tool_choice_required) "too" else "refused" });
+        if (l.default_output_tokens) |n| try w.print(" ({d} without max_tokens)", .{n}) else try w.writeAll(" (to the end of the context without max_tokens)");
+        try w.print("; tools accepted, tool_choice \"required\" {s}", .{if (l.tool_choice_required) "too" else "refused"});
     }
 };
 
@@ -71,4 +72,6 @@ test "request limits: a window's reply limit leaves the one-token prompt, and an
     var buf: [256]u8 = undefined;
     const line = try std.fmt.bufPrint(&buf, "{f}", .{l});
     try std.testing.expectEqualStrings("request limits: images none, videos none; context 64 tokens; reply at most 63 tokens (16 without max_tokens); tools accepted, tool_choice \"required\" refused", line);
+    const open_ended = try std.fmt.bufPrint(&buf, "{f}", .{Limits.of(.{ .context_window = 64 }, null)});
+    try std.testing.expectEqualStrings("request limits: images none, videos none; context 64 tokens; reply at most 63 tokens (to the end of the context without max_tokens); tools accepted, tool_choice \"required\" refused", open_ended);
 }

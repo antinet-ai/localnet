@@ -191,7 +191,7 @@ pub fn pick(a: Allocator, found: []const []const []const u8) Allocator.Error![]c
 
 /// The model's share of the room left in the window for one tool result, in characters.
 fn charBudget(srv: *const Server, input: chat.Input) usize {
-    const max_tokens: usize = @intCast(@max(srv.config.default_max_tokens, 0));
+    const max_tokens: usize = @intCast(@max(srv.config.default_max_tokens orelse 0, 0));
     return pageBudget(srv.info.context_window, max_tokens, input.messages);
 }
 

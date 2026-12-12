@@ -322,7 +322,8 @@ pub fn prepare(srv: *Server, cx: *Cx, initial: Input, gone: anytype) Failure!Pre
     const received = nowNs(io);
     const f = input.fields;
     const stops_opt = try fields_mod.stopOptions(cx, f);
-    var limit: i64 = @max(1, if (input.max_tokens) |m| (if (m != 0) m else srv.config.default_max_tokens) else srv.config.default_max_tokens);
+    const requested_tokens: ?i64 = if (input.max_tokens) |m| (if (m != 0) m else null) else null;
+    var limit: i64 = @max(1, requested_tokens orelse srv.config.default_max_tokens orelse std.math.maxInt(i64));
     const priority = f.get("priority");
     const background = prompt_mod.isTitle(input.messages, input.tools.len > 0) or
         (priority != null and priority.? == .string and std.mem.eql(u8, priority.?.string, "background")) or
