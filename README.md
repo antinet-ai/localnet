@@ -2,6 +2,12 @@
 
 Localnet is an inference engine for Apple Silicon Mac, It loads a model, runs it on the Mac's GPU through Metal and serves an OpenAI compatible HTTP endpoint.
 
+## Benchmark
+
+![lnet against llama.cpp and mlx-lm](assets/benchmark.png)
+
+Bilge-9B-base at 4 bits on an Apple M4 with 16 GB, greedy decoding, 128 tokens per reply.
+
 ## Quick start
 
 You need a Mac with Apple Silicon, Xcode with its Metal Toolchain and Zig 0.17.0.
@@ -37,6 +43,7 @@ To chat with a model in the terminal:
 | `tools/` | Benchmarks & conformance checks |
 | `release/` | How to build and check the release archive, its scripts and the runtime file shipped in it |
 | `monitoring/` | A Grafana dashboard for `lnet`'s metrics |
+| `assets/` | Images used by this README |
 | `security/`,  | Threat model and security bug process |
 
 ## Documentation
