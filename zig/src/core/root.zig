@@ -24,6 +24,7 @@ pub const low_memory_plan = @import("low_memory_plan.zig");
 pub const expert_strip = @import("expert_strip.zig");
 pub const workspace_manifest = @import("workspace_manifest.zig");
 pub const checkpoint_read_ahead = @import("checkpoint_read_ahead.zig");
+pub const gguf = @import("gguf/reader.zig");
 pub const checkpoint = @import("checkpoint.zig"); // this host's free-memory room, as the loaders pace on it
 pub const checkpoint_file_cache = @import("checkpoint_file_cache.zig");
 pub const dfloat11_config = @import("dfloat11_config.zig");
@@ -174,6 +175,7 @@ test {
     _ = exl3_load;
     _ = @import("exl3_rect_test.zig");
     _ = checkpoint;
+    _ = gguf;
     _ = @import("sys").json_typed;
     _ = @import("checkpoint_prefetch.zig");
     _ = @import("checkpoint_direct.zig");
