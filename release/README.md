@@ -1,6 +1,6 @@
 # Release archive
 
-This page shows how to build and check the `lnet` release archive. Run every command from the repository root.
+This page shows how to build, check and publish the `lnet` release archive. Run every command from the repository root.
 
 ## Needs
 
@@ -53,3 +53,26 @@ To check that two builds of the same version give the same archive:
 ```bash
 zig build test-dist-package
 ```
+
+## Publish
+
+`release/publish.sh` builds the archive, signs and notarizes it, checks it and publishes it as a GitHub release. Run it on a Mac that holds a Developer ID Application certificate.
+
+Once, store the notarization login in the keychain. It needs an Apple ID in the certificate's team and an app-specific password from account.apple.com:
+
+```bash
+xcrun notarytool store-credentials lnet-notary --apple-id <apple-id> --team-id <team-id>
+```
+
+Then, from a clean checkout of `main` that is pushed:
+
+```bash
+LNET_SIGN_ID="Developer ID Application: <name> (<team-id>)" LNET_NOTARY_PROFILE=lnet-notary sh release/publish.sh <version>
+```
+
+The script refuses a dirty tree, an unpushed `main` or an existing tag. It clones xgrammar v0.2.8 into `~/.cache/lnet/` the first time.
+It signs `bin/lnet` and `lib/*.dylib` with the hardened runtime and `release/entitlements.plist`, which only lets lnet load Homebrew's optional libraries.
+It waits for Apple's notarization, rewrites `SHA256SUMS`, writes the archive to `zig-out/release/` and runs `smoke.sh` on it.
+Last, it tags `v<version>`, pushes the tag and creates the GitHub release with the archive and its checksum.
+
+People install the latest release with [install.sh](../install.sh); `LNET_VERSION=<version>` picks another.

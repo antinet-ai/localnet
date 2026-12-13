@@ -16,6 +16,7 @@ Last reviewed: 2026-12-12, against specs/0001. Started, not complete.
 | The HTTP API (`lnet serve`) | Untrusted requests; bound to loopback by default |
 | Model files, tokenizer files and configs | Untrusted input read by the loaders |
 | The Mac app | Runs as the user |
+| The release archive and `install.sh` | Downloaded from GitHub over HTTPS; run as the user |
 
 ## Threats
 
@@ -25,3 +26,4 @@ Last reviewed: 2026-12-12, against specs/0001. Started, not complete.
 | TM-2 | A tampered model is loaded | T | None: lnet does not check model signatures | Owed: spec in `todo.md` |
 | TM-3 | Another local process or a browser page calls the API | S, I | An API key (`LNET_API_KEY`) when set; loopback bind | Owed |
 | TM-4 | A feature reaches the internet and leaks prompts or fetches untrusted content (model pull, web search) | I, T | None: the features exist | Owed: spec in `todo.md` |
+| TM-5 | A tampered or swapped release archive is installed | T, E | `install.sh` checks the archive against its published SHA-256 and every file against `SHA256SUMS`; `bin/lnet` and `lib/*.dylib` are signed with a Developer ID and notarized by Apple (spec 0004) | `release/publish.sh` verifies signatures and runs `smoke.sh` before publishing |

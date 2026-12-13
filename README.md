@@ -8,7 +8,17 @@ Localnet is an inference engine for Apple Silicon Mac, It loads a model, runs it
 
 Bilge-9B-base at 4 bits on an Apple M4 with 16 GB, greedy decoding, 128 tokens per reply.
 
-## Quick start
+## Install
+
+On a Mac with Apple Silicon and macOS 13 or later:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/antinet-ai/localnet/main/install.sh | sh
+```
+
+Then run `lnet`. Releases are signed and notarized; the script checks each download's SHA-256 before it installs.
+
+## Build from source
 
 You need a Mac with Apple Silicon, Xcode with its Metal Toolchain and Zig 0.17.0.
 
@@ -49,7 +59,7 @@ To chat with a model in the terminal:
 ## Documentation
 
 - [agents.md](agents.md): the project rules and the command for each CI gate.
-- [release/README.md](release/README.md): how to build and check a release archive.
+- [release/README.md](release/README.md): how to build, check and publish a release.
 - [release/runtime.md](release/runtime.md): what the `lnet` binary needs at run time.
 - [security/threat-model.md](security/threat-model.md): who could attack `lnet`, how, and what stops them.
 - [security.md](security.md): how to report a security bug.
