@@ -314,8 +314,15 @@ pub const Metal = struct {
         defer cache.deinit();
         var ids: [st.prompt_rows]u32 = undefined;
         for (&ids, 0..) |*t, i| t.* = @intCast((1000 + i * 37) % self.model.config.vocab);
-        try self.feed(&cache, &ids, null);
+        // every kernel the requests take, each touching every weight once: a prompt chunk (past batch_rows), a
+        // verify window, and the one- and two-row decode shapes; a full prompt_rows chunk adds only time
+        try self.feed(&cache, ids[0 .. 2 * st.batch_rows], null);
         try fwd.run(self.model, &self.scratch, &cache, ids[0..st.window_rows], .{ .all = true });
+        cache.len += st.window_rows;
+        for ([_]usize{ 1, 2 }) |n| {
+            try fwd.run(self.model, &self.scratch, &cache, ids[0..n], .{ .all = true });
+            cache.len += n;
+        }
     }
 
     /// The first token, drawn on the host from the prompt's last row into a fresh slot.
