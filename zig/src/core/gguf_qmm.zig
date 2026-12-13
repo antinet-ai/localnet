@@ -5,8 +5,12 @@ const sources = @import("kernel_sources");
 pub const Type = @import("gguf_tensor.zig").Kind;
 pub const types = [_]Type{ .q4_0, .q8_0, .q4_k, .q6_k };
 const rr_values = [_]u32{ 1, 2, 4, 8 };
+const mw_shapes = [_][2]u32{ .{ 1, 1 }, .{ 2, 1 }, .{ 4, 1 }, .{ 1, 2 }, .{ 2, 2 }, .{ 4, 2 } };
 /// Input rows the row kernels take before the tiles do.
 pub const row_limit = 16;
+/// The window kernel's W tiles a simdgroup and simdgroups a threadgroup.
+const window_nt = 4;
+const window_sgs = 8;
 
 pub const Args = extern struct { k: i32, n: i32, r: i32, ld: i32 };
 pub const EmbedArgs = extern struct { rows: u32, width: u32 };
@@ -23,6 +27,7 @@ pub const Pipelines = struct {
     lib: mtl.Library,
     mv: [types.len][rr_values.len]?mtl.Pipeline = @splat(@splat(null)),
     mm: [types.len]?mtl.Pipeline = @splat(null),
+    mw: [types.len][mw_shapes.len]?mtl.Pipeline = @splat(@splat(null)),
     embed: [types.len]?mtl.Pipeline = @splat(null),
 
     pub fn load(device: mtl.Device) !Pipelines {
@@ -34,6 +39,7 @@ pub const Pipelines = struct {
     pub fn deinit(p: *Pipelines) void {
         for (p.mv) |a| for (a) |x| if (x) |y| y.deinit();
         for (p.mm) |x| if (x) |y| y.deinit();
+        for (p.mw) |a| for (a) |x| if (x) |y| y.deinit();
         for (p.embed) |x| if (x) |y| y.deinit();
         p.lib.deinit();
     }
@@ -64,6 +70,17 @@ pub fn encode(e: mtl.ComputeEncoder, p: *Pipelines, m: Matrix, x: mtl.Buffer, x_
     if (rows > row_limit) {
         e.setPipeline(try p.build(&p.mm[t], "tf_gg_mm_{t}", .{m.ty}));
         e.dispatchGroups(.{ .width = (m.n + 63) / 64, .height = (rows + 31) / 32 }, .{ .width = 128 });
+        return;
+    }
+    if (rows > 1) {
+        // windows: the weights decoded once for every row on 8 x 8 matrices; NT W tiles a simdgroup, RT X tiles
+        const nt: u32 = window_nt;
+        const rt: u32 = if (rows <= 8) 1 else 2;
+        const si = for (mw_shapes, 0..) |sh, i| {
+            if (sh[0] == nt and sh[1] == rt) break i;
+        } else unreachable;
+        e.setPipeline(try p.build(&p.mw[t][si], "tf_gg_mw_{t}_{d}_{d}", .{ m.ty, nt, rt }));
+        e.dispatchGroups(.{ .width = (m.n + 8 * nt - 1) / (8 * nt), .height = (rows + 8 * rt - 1) / (8 * rt) }, .{ .width = window_sgs * 32 });
         return;
     }
     const rr: u32 = if (rows == 1) 1 else if (rows == 2) 2 else if (rows <= 4) 4 else 8;
