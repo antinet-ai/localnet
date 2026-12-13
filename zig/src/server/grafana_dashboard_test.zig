@@ -89,7 +89,8 @@ fn check(expr: []const u8, names: *const Names) !usize {
     return found;
 }
 
-/// Every panel query and template variable query; each target must name at least one written metric.
+/// Every panel query and template variable query; each target must name at least one written metric, and each panel
+/// but a row carries a description and a unit.
 fn checkDashboard(a: Allocator, bytes: []const u8, names: *const Names) !usize {
     const root = switch (try json.parse(a, bytes)) {
         .ok => |v| v,
@@ -98,6 +99,10 @@ fn checkDashboard(a: Allocator, bytes: []const u8, names: *const Names) !usize {
     const panels = (root.get("panels") orelse return error.BadDashboard).items() orelse return error.BadDashboard;
     var queries: usize = 0;
     for (panels) |panel| {
+        if (std.mem.eql(u8, panel.strField("type") orelse return error.BadDashboard, "row")) continue;
+        if ((panel.strField("description") orelse @as([]const u8, "")).len == 0) return error.NoDescription;
+        const defaults = (panel.get("fieldConfig") orelse return error.NoUnit).get("defaults") orelse return error.NoUnit;
+        if ((defaults.strField("unit") orelse @as([]const u8, "")).len == 0) return error.NoUnit;
         const targets = (panel.get("targets") orelse return error.BadDashboard).items() orelse return error.BadDashboard;
         if (targets.len == 0) return error.BadDashboard;
         for (targets) |target| {
