@@ -146,6 +146,16 @@ const Enc = struct {
         e.dispatchGroups(mtl.Size.of(call.groups, 1, 1), mtl.Size.of(call.threads, 1, 1));
     }
 
+    /// GGUF tensors of one type and K on the same input as one dispatch, their columns side by side from column 0;
+    /// false when they are not GGUF or cannot share a dispatch.
+    fn ggufFused(x: Enc, parts: []const wts.Dense, in: mtl.Buffer, out: mtl.Buffer, n_rows: usize, ldy: usize) bool {
+        var ms: [3]gguf_qmm.Matrix = undefined;
+        for (parts, 0..) |d, i| ms[i] = d.gguf orelse return false;
+        if (!gguf_qmm.fusable(ms[0..parts.len])) return false;
+        gguf_qmm.encodeParts(x.e, &@constCast(x.m).gguf_pipes.?, ms[0..parts.len], in, 0, n_rows, out, 0, ldy) catch unreachable;
+        return true;
+    }
+
     /// Up to three int4 tensors on the same input as one dispatch of the row kernel, their columns side by side.
     fn q4Rows(x: Enc, parts: []const wts.Dense, in: mtl.Buffer, out: mtl.Buffer, out_off: usize, n_rows: usize, ldy: usize) void {
         var n: [3]u32 = @splat(0);
@@ -404,7 +414,7 @@ fn layer(x: Enc, segments: []const Segment, l: wts.Layer, i: usize, n: usize, co
     const qkvw = c.qkvWidth();
     if (l.attn.q.int4 != null and n <= st.batch_rows) {
         x.q4Rows(&.{ l.attn.q, l.attn.k, l.attn.v }, s.x, s.q, 0, n, qkvw);
-    } else {
+    } else if (x.ggufFused(&.{ l.attn.q, l.attn.k, l.attn.v }, s.x, s.q, n, qkvw)) {} else {
         x.dense(l.attn.q, s.x, s.q, 0, n, qkvw);
         x.dense(l.attn.k, s.x, s.q, c.queryWidth() * 2, n, qkvw);
         x.dense(l.attn.v, s.x, s.q, (c.queryWidth() + c.kvWidth()) * 2, n, qkvw);
@@ -431,7 +441,7 @@ fn layer(x: Enc, segments: []const Segment, l: wts.Layer, i: usize, n: usize, co
     x.glue(.add_norm, normed, &.{ b(s.resid), b(s.y), t(l.post_norm), A, b(s.x) }, .{ n, 1, 1 }, .{ 256, 1, 1 }, true);
     if (l.mlp.gate.int4 != null and n <= st.batch_rows) {
         x.q4Rows(&.{ l.mlp.gate, l.mlp.up }, s.x, s.gu, 0, n, 2 * c.intermediate);
-    } else {
+    } else if (x.ggufFused(&.{ l.mlp.gate, l.mlp.up }, s.x, s.gu, n, 2 * c.intermediate)) {} else {
         x.dense(l.mlp.gate, s.x, s.gu, 0, n, 2 * c.intermediate);
         x.dense(l.mlp.up, s.x, s.gu, c.intermediate * 2, n, 2 * c.intermediate);
     }

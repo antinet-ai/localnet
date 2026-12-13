@@ -10,9 +10,15 @@ const mw_shapes = [_][2]u32{ .{ 1, 1 }, .{ 2, 1 }, .{ 4, 1 }, .{ 1, 2 }, .{ 2, 2
 pub const row_limit = 16;
 /// The window kernel's W tiles a simdgroup and simdgroups a threadgroup.
 const window_nt = 4;
+/// The row kernel's W rows a threadgroup (TF_GG_NR) and the simdgroups that split their blocks.
+const row_nr = 4;
+/// The Q4_K row kernel's rows a simdgroup and simdgroups a threadgroup.
+const q4k_nr = 2;
+const q4k_sgs = 2;
+const row_sgs = 8;
 const window_sgs = 8;
 
-pub const Args = extern struct { k: i32, n: i32, r: i32, ld: i32 };
+pub const Args = extern struct { k: i32, n: i32, r: i32, ld: i32, n0: i32, n1: i32, o1: i64 = 0, o2: i64 = 0 };
 pub const EmbedArgs = extern struct { rows: u32, width: u32 };
 
 /// An [n, k] GGUF matrix: rows of k / QK blocks, back to back from `off`.
@@ -29,6 +35,7 @@ pub const Pipelines = struct {
     mm: [types.len]?mtl.Pipeline = @splat(null),
     mw: [types.len][mw_shapes.len]?mtl.Pipeline = @splat(@splat(null)),
     embed: [types.len]?mtl.Pipeline = @splat(null),
+    mv1_q4k: ?mtl.Pipeline = null,
 
     pub fn load(device: mtl.Device) !Pipelines {
         const pool = mtl.objc.Pool.push();
@@ -41,6 +48,7 @@ pub const Pipelines = struct {
         for (p.mm) |x| if (x) |y| y.deinit();
         for (p.mw) |a| for (a) |x| if (x) |y| y.deinit();
         for (p.embed) |x| if (x) |y| y.deinit();
+        if (p.mv1_q4k) |y| y.deinit();
         p.lib.deinit();
     }
 
@@ -59,10 +67,33 @@ pub const Pipelines = struct {
 
 /// y[r * ld + j] = x[r] · W[j] for `rows` bf16 input rows of k, written as bf16.
 pub fn encode(e: mtl.ComputeEncoder, p: *Pipelines, m: Matrix, x: mtl.Buffer, x_off: usize, rows: usize, y: mtl.Buffer, y_off: usize, ld: usize) !void {
+    return encodeParts(e, p, &.{m}, x, x_off, rows, y, y_off, ld);
+}
+
+/// Whether `parts` can go as one dispatch: one type, one K, one buffer, at most three.
+pub fn fusable(parts: []const Matrix) bool {
+    if (parts.len == 0 or parts.len > 3) return false;
+    for (parts[1..]) |q| if (q.ty != parts[0].ty or q.k != parts[0].k or q.buf.id != parts[0].buf.id) return false;
+    return true;
+}
+
+/// As `encode` for matrices of one type and K whose outputs sit side by side in y: one dispatch for all their rows.
+pub fn encodeParts(e: mtl.ComputeEncoder, p: *Pipelines, parts: []const Matrix, x: mtl.Buffer, x_off: usize, rows: usize, y: mtl.Buffer, y_off: usize, ld: usize) !void {
+    if (!fusable(parts)) return error.UnsupportedGgufShape;
+    var total: usize = 0;
+    for (parts) |q| total += q.n;
+    const first = parts[0];
+    const m: Matrix = .{ .ty = first.ty, .buf = first.buf, .off = first.off, .n = total, .k = first.k };
     const t = try Pipelines.index(m.ty);
     if (m.n == 0 or m.k == 0 or m.k % 256 != 0 and (m.ty == .q4_k or m.ty == .q6_k) or m.k % 32 != 0) return error.UnsupportedGgufShape;
     if (rows == 0 or ld < m.n or m.n > std.math.maxInt(i32) or m.k > std.math.maxInt(i32) or rows > std.math.maxInt(i32)) return error.UnsupportedGgufShape;
-    const args = Args{ .k = @intCast(m.k), .n = @intCast(m.n), .r = @intCast(rows), .ld = @intCast(ld) };
+    var args = Args{ .k = @intCast(m.k), .n = @intCast(m.n), .r = @intCast(rows), .ld = @intCast(ld), .n0 = @intCast(m.n), .n1 = @intCast(m.n) };
+    if (parts.len > 1) {
+        args.n0 = @intCast(parts[0].n);
+        args.n1 = @intCast(parts[0].n + parts[1].n);
+        args.o1 = @as(i64, @intCast(parts[1].off)) - @as(i64, @intCast(first.off));
+        if (parts.len > 2) args.o2 = @as(i64, @intCast(parts[2].off)) - @as(i64, @intCast(first.off));
+    }
     e.setBuffer(x, x_off, 0);
     e.setBuffer(m.buf, m.off, 1);
     e.setValue(args, 2);
@@ -83,10 +114,16 @@ pub fn encode(e: mtl.ComputeEncoder, p: *Pipelines, m: Matrix, x: mtl.Buffer, x_
         e.dispatchGroups(.{ .width = (m.n + 8 * nt - 1) / (8 * nt), .height = (rows + 8 * rt - 1) / (8 * rt) }, .{ .width = window_sgs * 32 });
         return;
     }
+    if (m.ty == .q4_k) {
+        // one row of Q4_K: its own kernel, input rows along the grid's height
+        e.setPipeline(try p.build(&p.mv1_q4k, "tf_gg_mv1_q4_k_{d}", .{q4k_nr}));
+        e.dispatchGroups(.{ .width = (m.n + q4k_nr * q4k_sgs - 1) / (q4k_nr * q4k_sgs), .height = rows }, .{ .width = q4k_sgs * 32 });
+        return;
+    }
     const rr: u32 = if (rows == 1) 1 else if (rows == 2) 2 else if (rows <= 4) 4 else 8;
     const ri = std.mem.indexOfScalar(u32, &rr_values, rr).?;
     e.setPipeline(try p.build(&p.mv[t][ri], "tf_gg_mv_{t}_{d}", .{ m.ty, rr }));
-    e.dispatchGroups(.{ .width = (m.n + 7) / 8, .height = (rows + rr - 1) / rr }, .{ .width = 64 });
+    e.dispatchGroups(.{ .width = (m.n + row_nr - 1) / row_nr, .height = (rows + rr - 1) / rr }, .{ .width = row_sgs * 32 });
 }
 
 /// The embedding rows of `rows` token ids at `ids` into the bf16 rows of `out`, m's k wide.
@@ -190,6 +227,31 @@ test "gguf qmm: rows, tiles and embedding rows match the CPU reference for every
                     return error.TestUnexpectedResult;
                 }
             };
+        }
+        // the same rows as two matrices side by side (the second first in the buffer) give the same bits
+        for ([_]usize{ 1, 5, 40 }) |rows| {
+            const x = try device.buffer(rows * k * 2, mtl.ResourceOptions.shared);
+            defer x.deinit();
+            for (x.slice(u16, rows * k)) |*v| v.* = bf16(rnd.float(f32) * 2 - 1);
+            const one = try device.buffer(rows * n * 2, mtl.ResourceOptions.shared);
+            defer one.deinit();
+            const two = try device.buffer(rows * n * 2, mtl.ResourceOptions.shared);
+            defer two.deinit();
+            const top = 40;
+            const rb = (k / blk.values) * blk.bytes;
+            const cb = queue.commandBuffer();
+            const enc = cb.compute(.serial);
+            try encode(enc, &p, .{ .ty = ty, .buf = w, .off = 0, .n = n, .k = k }, x, 0, rows, one, 0, n);
+            try encodeParts(enc, &p, &.{ .{ .ty = ty, .buf = w, .off = top * rb, .n = n - top, .k = k }, .{ .ty = ty, .buf = w, .off = 0, .n = top, .k = k } }, x, 0, rows, two, 0, n);
+            enc.end();
+            cb.commit();
+            cb.wait();
+            const a1 = one.slice(u16, rows * n);
+            const a2 = two.slice(u16, rows * n);
+            for (0..rows) |r| {
+                try testing.expectEqualSlices(u16, a1[r * n + top .. r * n + n], a2[r * n .. r * n + n - top]);
+                try testing.expectEqualSlices(u16, a1[r * n .. r * n + top], a2[r * n + n - top .. r * n + n]);
+            }
         }
         // embedding rows: exact to bf16 of the half the kernel computes
         const ids = try device.buffer(3 * 4, mtl.ResourceOptions.shared);
