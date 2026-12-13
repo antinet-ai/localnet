@@ -28,4 +28,3 @@ An actively exploited vulnerability is reported to the EU within 24 hours of our
 This policy covers every component in this repository: the `lnet` engine and CLI, its HTTP API, its prompt cache and the files it keeps on disk, the checkpoint loaders and tokenizers (which read model files as untrusted input), the Metal kernels, and the releases built from here. The threat model is `security/threat-model.md`.
 
 
-This product is not for use in safety functions.

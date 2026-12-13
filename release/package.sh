@@ -63,8 +63,7 @@ if [ -n "$qwen4_tokenizer" ]; then
         }
     done
 fi
-# The walk (refuse symlinks, check every regular file, require a real directory)
-# runs inside the checker, so it behaves the same on every host.
+
 "$path_checker" "$build_root" --tree "$stage"
 # Hash every shipped file; keep relative paths so checks survive relocation.
 (cd "$stage"; find . -type f ! -name SHA256SUMS | LC_ALL=C sort | while IFS= read -r file; do sha "$file"; done) > "$stage/SHA256SUMS"
@@ -75,5 +74,4 @@ COPYFILE_DISABLE=1 tar $owner -czf "$staging/$name.tar.gz" -C "$staging" "$name"
 python3 "$(dirname "$0")/check_archive.py" "$path_checker" "$build_root" "$staging/$name.tar.gz"
 mv "$staging/$name.tar.gz" "$output/$name.tar.gz"
 (cd "$output"; sha "$name.tar.gz") > "$output/$name.tar.gz.sha256"
-# Install only the final archive and checksum, never the staging tree.
-# Fresh stages stay in the build cache for inspection.
+
