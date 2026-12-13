@@ -14,6 +14,7 @@ pub const torch_pth = @import("core/torch_pth.zig");
 pub const wav = @import("core/wav.zig");
 pub const y4m = @import("core/y4m.zig");
 pub const gguf = @import("core/gguf.zig");
+pub const gguf_view = @import("core/gguf/view.zig"); // a GGUF file as the folder the loaders read (spec 0005)
 pub const fitq = @import("core/fitq.zig");
 pub const Checkpoint = checkpoint_host.Checkpoint;
 pub const checkpoint_host = @import("core/checkpoint.zig");

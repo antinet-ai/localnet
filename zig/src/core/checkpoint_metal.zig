@@ -6,6 +6,7 @@ const st = @import("core").safetensors;
 const file_cache = @import("core").checkpoint_file_cache;
 const loadDirect = platform.environment.loadDirectMetal; // strict: unset or 0 keeps the cached reads
 const Bound = @import("core").checkpoint_identity.Bound;
+const gguf = @import("core").gguf;
 
 pub const DType = st.DType;
 
@@ -45,6 +46,19 @@ pub const alignment = 256;
 const parallel_bytes = 4 << 20;
 
 /// Safetensors read into one buffer a shard from its data start: MLX's files put tensors at odd file offsets.
+/// A GGUF file mapped for its header and table (the tensor bytes come from the checkpoint's buffer, not the map).
+pub const Gguf = struct {
+    file: gguf.File,
+
+    pub fn deinit(g: *Gguf, io: std.Io) void {
+        g.file.close(io);
+    }
+
+    pub fn document(g: *const Gguf) *const gguf.Document {
+        return &g.file.document;
+    }
+};
+
 pub const Checkpoint = struct {
     allocator: std.mem.Allocator,
     shards: std.ArrayList(Shard) = .empty,
@@ -55,6 +69,34 @@ pub const Checkpoint = struct {
 
     pub fn init(allocator: std.mem.Allocator) Checkpoint {
         return .{ .allocator = allocator };
+    }
+
+    /// `path`'s GGUF tensor data in one shared buffer, each tensor by its GGUF name as raw bytes (u8 [len]).
+    pub fn addGguf(self: *Checkpoint, io: std.Io, device: mtl.Device, path: []const u8) !Gguf {
+        var g: Gguf = .{ .file = try gguf.File.open(self.allocator, io, path, .{}) };
+        errdefer g.deinit(io);
+        const doc = g.document();
+        const data_len = g.file.map.memory.len - doc.data_offset;
+        const fd = g.file.file.handle;
+        if (try loadDirect()) _ = file_cache.bypass(fd);
+        defer file_cache.release(fd);
+        const buffer = try device.buffer(@max(data_len, 16), mtl.ResourceOptions.shared | mtl.ResourceOptions.untracked);
+        var transferred = false;
+        errdefer if (!transferred) buffer.deinit();
+        try readParallel(fd, buffer.contents()[0..data_len], doc.data_offset);
+        try self.shards.append(self.allocator, .{ .buffer = buffer, .bytes = data_len });
+        transferred = true;
+        self.selected_bytes += data_len;
+        for (doc.tensors) |gt| {
+            var t = Tensor{ .buffer = buffer, .offset = gt.offset, .bytes = gt.len, .dtype = .u8, .rank = 1 };
+            t.shape[0] = gt.len;
+            const name = try self.allocator.dupe(u8, gt.name);
+            errdefer self.allocator.free(name);
+            const slot = try self.tensors.getOrPut(self.allocator, name);
+            if (slot.found_existing) return error.DuplicateTensor;
+            slot.value_ptr.* = t;
+        }
+        return g;
     }
 
     /// Read `path`'s tensors, each named `prefix ++ name`.

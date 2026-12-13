@@ -2,9 +2,7 @@
 const std = @import("std");
 const mtl = @import("metal");
 const sources = @import("kernel_sources");
-const gguf = @import("gguf/reader.zig");
-
-pub const Type = gguf.Type;
+pub const Type = @import("gguf_tensor.zig").Kind;
 pub const types = [_]Type{ .q4_0, .q8_0, .q4_k, .q6_k };
 const rr_values = [_]u32{ 1, 2, 4, 8 };
 /// Input rows the row kernels take before the tiles do.
@@ -98,7 +96,7 @@ fn fromBf16(v: u16) f32 {
 
 /// Random blocks of `ty` with sane f16 scales, for an [n, k] matrix.
 fn randomBlocks(ty: Type, bytes: []u8, rnd: std.Random) void {
-    const blk = ty.block().?;
+    const blk = ty.block();
     rnd.bytes(bytes);
     var at: usize = 0;
     while (at < bytes.len) : (at += blk.bytes) {
@@ -130,8 +128,8 @@ test "gguf qmm: rows, tiles and embedding rows match the CPU reference for every
     const n = 76;
     const k = 512;
     for (types) |ty| {
-        const blk = ty.block().?;
-        const wbytes = n * (k / blk.weights) * blk.bytes;
+        const blk = ty.block();
+        const wbytes = n * (k / blk.values) * blk.bytes;
         const w = try device.buffer(wbytes, mtl.ResourceOptions.shared);
         defer w.deinit();
         randomBlocks(ty, w.contents()[0..wbytes], rnd);
@@ -140,8 +138,8 @@ test "gguf qmm: rows, tiles and embedding rows match the CPU reference for every
         defer testing.allocator.free(ref);
         for (0..n) |row| for (0..k / 16) |run| {
             const e = run * 16;
-            const b = w.contents()[row * (k / blk.weights) * blk.bytes + (e / blk.weights) * blk.bytes ..][0..blk.bytes];
-            run16Into(ty, b, (e % blk.weights) / 16, ref[row * k + e ..][0..16]);
+            const b = w.contents()[row * (k / blk.values) * blk.bytes + (e / blk.values) * blk.bytes ..][0..blk.bytes];
+            run16Into(ty, b, (e % blk.values) / 16, ref[row * k + e ..][0..16]);
         };
         for ([_]usize{ 1, 2, 3, 5, 8, 13, 16, 40 }) |rows| {
             const x = try device.buffer(rows * k * 2, mtl.ResourceOptions.shared);

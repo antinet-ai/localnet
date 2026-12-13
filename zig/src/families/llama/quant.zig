@@ -11,11 +11,13 @@ pub const Weights = enum {
     mlx_q4_g64,
     mlx_q8_g32,
     mlx_q8_g64,
+    /// A GGUF file's own block types, per tensor (core/gguf_qmm.zig).
+    gguf,
 
     /// The MLX width, or null for bf16 and int4.
     pub fn mlx(w: Weights) ?Width {
         return switch (w) {
-            .bf16, .int4_g32, .tfq5 => null,
+            .bf16, .int4_g32, .tfq5, .gguf => null,
             .mlx_q4_g32 => .{ .bits = 4, .group = 32 },
             .mlx_q4_g64 => .{ .bits = 4, .group = 64 },
             .mlx_q8_g32 => .{ .bits = 8, .group = 32 },
@@ -34,6 +36,10 @@ const bad = error.UnsupportedLlamaPrecision;
 
 /// The storage the root names: no table bf16, quantization an MLX width (any copy the same), quantization_config int4.
 pub fn of(root: std.json.ObjectMap) cfg.Error!Weights {
+    if (root.get("gguf")) |file| {
+        if (file != .string or root.get("quantization") != null or root.get("quantization_config") != null) return bad;
+        return .gguf;
+    }
     const table = root.get("quantization") orelse return if (root.get("quantization_config")) |q| packQuantized(q) else .bf16;
     const w = try mlxWidth(table);
     if (root.get("quantization_config")) |q| if (!std.meta.eql(try mlxWidth(q), w)) return bad;

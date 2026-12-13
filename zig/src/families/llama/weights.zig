@@ -8,6 +8,7 @@ const rows = @import("../../core/row_projection.zig");
 const mlx_affine = @import("../../core/quant/mlx_affine.zig");
 const cfg = @import("config.zig");
 const quant = @import("quant.zig");
+const gguf_qmm = @import("../../core/gguf_qmm.zig");
 
 pub const Tensor = ck.Tensor;
 
@@ -20,6 +21,7 @@ pub const Dense = struct {
     int4: ?Int4 = null,
     affine: ?rows.Weights = null,
     tfq5: ?tfq5_metal.Weight = null,
+    gguf: ?gguf_qmm.Matrix = null,
 };
 
 /// compressed-tensors' int4 [n, k]: codes at Dense.buf (i32 [n, k / 8], element 8c + e in bits 4e of word c, + 8).
@@ -242,6 +244,7 @@ fn Proj(comptime C: type) type {
             var buf: [128]u8 = undefined;
             if (p.weights.mlx()) |width| return affine(p.c, prefix, suffix, n, k, width);
             return switch (p.weights) {
+                .gguf => unreachable, // loadGguf reads GGUF files
                 .bf16, .tfq5 => dense(p.c, prefix, try name(&buf, suffix, ".weight"), n, k),
                 .int4_g32 => int4(p.c, prefix, suffix, n, k),
                 else => unreachable, // the MLX widths returned above
@@ -284,6 +287,129 @@ pub fn load(gpa: std.mem.Allocator, c: anytype, f: *const cfg.Config) !Weights {
                 .gate = try proj.get(m, "gate_proj", f.intermediate, h),
                 .up = try proj.get(m, "up_proj", f.intermediate, h),
                 .down = try proj.get(m, "down_proj", h, f.intermediate),
+            },
+        };
+    }
+    return w;
+}
+
+/// A GGUF [n, k] matrix in place: a type the kernels read, k whole blocks.
+fn ggufDense(c: *const ck.Checkpoint, g: *const ck.Gguf, tname: []const u8, n: usize, k: usize) !Dense {
+    const gt = g.document().getTensor(tname) orelse {
+        std.log.err("llama: the GGUF file has no tensor {s}", .{tname});
+        return error.MissingTensor;
+    };
+    if (!gguf_qmm.supported(gt.kind)) {
+        std.log.err("llama: {s} is GGUF type {t}, which lnet does not read", .{ tname, gt.kind });
+        return error.UnsupportedGgufType;
+    }
+    if (gt.rank != 2 or gt.shape[0] != k or gt.shape[1] != n) {
+        std.log.err("llama: {s} is [{d}, {d}], not [{d}, {d}]", .{ tname, gt.shape[1], gt.shape[0], n, k });
+        return error.UnexpectedLlamaTensor;
+    }
+    const t = try c.get(tname);
+    return .{ .buf = t.buffer, .off = t.offset, .n = n, .k = k, .gguf = .{ .ty = gt.kind, .buf = t.buffer, .off = t.offset, .n = n, .k = k } };
+}
+
+/// The norm vectors GGUF stores as f32, rounded to bf16 into one buffer the checkpoint owns (exact for a model
+/// converted from bf16), each as a bf16 tensor under its GGUF name.
+fn ggufNorms(device: mtl.Device, c: *ck.Checkpoint, g: *const ck.Gguf, names: []const []const u8, width: []const usize) ![]Tensor {
+    var total: usize = 0;
+    for (width) |w| total += w;
+    const buffer = try device.buffer(@max(total * 2, 16), mtl.ResourceOptions.shared);
+    try c.shards.append(c.allocator, .{ .buffer = buffer, .bytes = total * 2 });
+    const out = try c.allocator.alloc(Tensor, names.len);
+    errdefer c.allocator.free(out);
+    const dst = buffer.slice(u16, total);
+    var at: usize = 0;
+    for (names, width, out) |tname, w, *o| {
+        const gt = g.document().getTensor(tname) orelse {
+            std.log.err("llama: the GGUF file has no tensor {s}", .{tname});
+            return error.MissingTensor;
+        };
+        if (gt.rank != 1 or gt.shape[0] != w or (gt.kind != .f32 and gt.kind != .f16 and gt.kind != .bf16)) {
+            std.log.err("llama: {s} is not a float vector of {d}", .{ tname, w });
+            return error.UnexpectedLlamaTensor;
+        }
+        const src = try c.get(tname);
+        const raw = src.buffer.contents()[src.offset..][0..src.bytes];
+        for (0..w) |i| dst[at + i] = switch (gt.kind) {
+            .f32 => bf16Round(@bitCast(std.mem.readInt(u32, raw[4 * i ..][0..4], .little))),
+            .f16 => bf16Round(@floatCast(@as(f16, @bitCast(std.mem.readInt(u16, raw[2 * i ..][0..2], .little))))),
+            else => std.mem.readInt(u16, raw[2 * i ..][0..2], .little),
+        };
+        o.* = .{ .buffer = buffer, .offset = at * 2, .bytes = w * 2, .dtype = .bf16, .rank = 1 };
+        o.shape[0] = w;
+        at += w;
+    }
+    return out;
+}
+
+/// f32 to bf16, nearest even (a NaN stays a NaN).
+fn bf16Round(v: f32) u16 {
+    const u: u32 = @bitCast(v);
+    if (std.math.isNan(v)) return @truncate((u >> 16) | 0x40);
+    return @truncate((u + 0x7FFF + ((u >> 16) & 1)) >> 16);
+}
+
+/// The model's tensors from GGUF file `g`, read into `c` by Checkpoint.addGguf.
+pub fn loadGguf(gpa: std.mem.Allocator, device: mtl.Device, c: *ck.Checkpoint, g: *const ck.Gguf, f: *const cfg.Config) !Weights {
+    const h = f.hidden;
+    var names: std.ArrayList([]const u8) = .empty;
+    defer {
+        for (names.items) |n| gpa.free(n);
+        names.deinit(gpa);
+    }
+    var widths: std.ArrayList(usize) = .empty;
+    defer widths.deinit(gpa);
+    try names.append(gpa, try gpa.dupe(u8, "output_norm.weight"));
+    try widths.append(gpa, h);
+    const per_layer: usize = if (f.qk_norm) 4 else 2;
+    for (0..f.layers) |i| {
+        try names.append(gpa, try std.fmt.allocPrint(gpa, "blk.{d}.attn_norm.weight", .{i}));
+        try names.append(gpa, try std.fmt.allocPrint(gpa, "blk.{d}.ffn_norm.weight", .{i}));
+        try widths.appendSlice(gpa, &.{ h, h });
+        if (f.qk_norm) {
+            try names.append(gpa, try std.fmt.allocPrint(gpa, "blk.{d}.attn_q_norm.weight", .{i}));
+            try names.append(gpa, try std.fmt.allocPrint(gpa, "blk.{d}.attn_k_norm.weight", .{i}));
+            try widths.appendSlice(gpa, &.{ cfg.head_dim, cfg.head_dim });
+        }
+    }
+    const norms = try ggufNorms(device, c, g, names.items, widths.items);
+    defer c.allocator.free(norms);
+    const embed = try ggufDense(c, g, "token_embd.weight", f.vocab, h);
+    const has_head = g.document().getTensor("output.weight") != null;
+    if (f.tied == has_head) return error.LlamaHeadNotTied;
+    var w = Weights{
+        .embed = embed,
+        .head = if (has_head) try ggufDense(c, g, "output.weight", f.vocab, h) else embed,
+        .norm = norms[0],
+        .layers = try gpa.alloc(Layer, f.layers),
+    };
+    errdefer w.deinit(gpa);
+    for (w.layers, 0..) |*l, i| {
+        const at = 1 + i * per_layer;
+        var nb: [64]u8 = undefined;
+        const nm = struct {
+            fn of(buf: []u8, layer: usize, part: []const u8) ![]const u8 {
+                return std.fmt.bufPrint(buf, "blk.{d}.{s}.weight", .{ layer, part });
+            }
+        };
+        l.* = .{
+            .input_norm = norms[at],
+            .post_norm = norms[at + 1],
+            .attn = .{
+                .q = try ggufDense(c, g, try nm.of(&nb, i, "attn_q"), f.queryWidth(), h),
+                .k = try ggufDense(c, g, try nm.of(&nb, i, "attn_k"), f.kvWidth(), h),
+                .v = try ggufDense(c, g, try nm.of(&nb, i, "attn_v"), f.kvWidth(), h),
+                .o = try ggufDense(c, g, try nm.of(&nb, i, "attn_output"), h, f.queryWidth()),
+                .q_norm = if (f.qk_norm) norms[at + 2] else null,
+                .k_norm = if (f.qk_norm) norms[at + 3] else null,
+            },
+            .mlp = .{
+                .gate = try ggufDense(c, g, try nm.of(&nb, i, "ffn_gate"), f.intermediate, h),
+                .up = try ggufDense(c, g, try nm.of(&nb, i, "ffn_up"), f.intermediate, h),
+                .down = try ggufDense(c, g, try nm.of(&nb, i, "ffn_down"), h, f.intermediate),
             },
         };
     }

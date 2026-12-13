@@ -1,6 +1,6 @@
 //! GGUF blocks to floats on the CPU, sixteen weights at a time in element order: the reference the Metal kernels match.
 const std = @import("std");
-const Type = @import("reader.zig").Type;
+const Type = @import("../gguf_tensor.zig").Kind;
 
 fn half(b: []const u8, at: usize) f32 {
     return @floatCast(@as(f16, @bitCast(std.mem.readInt(u16, b[at..][0..2], .little))));
@@ -61,8 +61,7 @@ pub fn run16(ty: Type, b: []const u8, run: usize, out: *[16]f32) void {
                 o.* = d * sc * @as(f32, @floatFromInt(q));
             }
         },
-        .f32, .f16, .bf16 => unreachable, // whole values, not blocks
-        _ => unreachable,
+        else => unreachable, // the kernels read only these four block types
     }
 }
 

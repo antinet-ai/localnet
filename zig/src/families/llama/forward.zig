@@ -10,6 +10,7 @@ const rows = @import("../../core/row_projection.zig");
 const affine_mm = @import("../../core/affine_mm.zig");
 const tile_qmm = @import("../../core/tile_qmm.zig");
 const simd_bits = @import("../../core/simd_qmm_bits.zig");
+const gguf_qmm = @import("../../core/gguf_qmm.zig");
 const mv = @import("../../core/bf16_matvec.zig");
 const Model = @import("model.zig").Model;
 const Glue = @import("model.zig").Glue;
@@ -79,6 +80,7 @@ const Enc = struct {
             }
             return;
         }
+        if (d.gguf) |g| return gguf_qmm.encode(e, &@constCast(x.m).gguf_pipes.?, g, in, 0, n_rows, out, out_off, ldy) catch unreachable;
         if (d.affine) |w| return x.affine(w, in, out, out_off, n_rows, ldy);
         if (d.int4) |q| {
             if (n_rows <= st.batch_rows) return x.q4Rows(&.{d}, in, out, out_off, n_rows, ldy);
@@ -250,7 +252,7 @@ pub fn runPartial(
     var cb = m.queue.commandBuffer();
     var x = Enc{ .e = cb.compute(.serial), .m = m, .s = s };
     const W = m.weights;
-    x.glue(.embed, Args{ .rows = nr, .width = @intCast(h) }, &.{ b(s.ids), bo(W.embed.buf, W.embed.off), A, b(s.resid) }, .{ h, n, 1 }, .{ 256, 1, 1 }, false);
+    embed(x, b(s.ids), n);
     const normed = Args{ .rows = nr, .width = @intCast(h), .eps = c.eps };
     x.glue(.norm, normed, &.{ b(s.resid), t(W.layers[0].input_norm), A, b(s.x) }, .{ n, 1, 1 }, .{ 256, 1, 1 }, true);
 
@@ -384,6 +386,7 @@ fn embed(x: Enc, ids: B, n: usize) void {
     const E = x.m.weights.embed;
     const h = x.m.config.hidden;
     const t3: [3]usize = .{ 256, 1, 1 };
+    if (E.gguf) |g| return gguf_qmm.embed(x.e, &@constCast(x.m).gguf_pipes.?, g, ids.buf, ids.off, n, x.s.resid, 0) catch unreachable;
     if (E.affine) |a| {
         const args = EArgs{ .rows = @intCast(n), .width = @intCast(h), .bits = a.bits, .group = @intCast(a.group) };
         return x.glue(.embed_affine, args, &.{ ids, bo(a.w, a.w_off), bo(a.scales, a.s_off), bo(a.biases, a.b_off), A, b(x.s.resid) }, .{ h, n, 1 }, t3, false);

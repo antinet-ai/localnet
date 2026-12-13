@@ -51,15 +51,52 @@ fn newestSnapshot(a: Allocator, io: std.Io, snapshots: []const u8) !?[]const u8 
     return newest;
 }
 
+/// The snapshot folder `repo[@revision]`'s ref names in the Hugging Face cache, config.json or not (a GGUF repo).
+fn snapshotOf(a: Allocator, io: std.Io, environ: ?*const std.process.Environ.Map, home: []const u8, model: []const u8, problem: *[]const u8) !?[]const u8 {
+    const at = std.mem.indexOfScalar(u8, model, '@');
+    const id = if (at) |i| model[0..i] else model;
+    const want = if (at) |i| model[i + 1 ..] else "main";
+    if (!isRepoId(id)) {
+        problem.* = try std.fmt.allocPrint(a, "{s} is not a Hugging Face repo id (owner/name)", .{id});
+        return null;
+    }
+    const get = struct {
+        fn f(env: ?*const std.process.Environ.Map, name: []const u8) ?[]const u8 {
+            return if (env) |e| e.get(name) else null;
+        }
+    }.f;
+    const hub = get(environ, "HF_HUB_CACHE") orelse if (get(environ, "HF_HOME")) |h| try std.fs.path.join(a, &.{ h, "hub" }) else try std.fs.path.join(a, &.{ home, ".cache", "huggingface", "hub" });
+    const slash = std.mem.indexOfScalar(u8, id, '/').?;
+    const repo = try std.fmt.allocPrint(a, "models--{s}--{s}", .{ id[0..slash], id[slash + 1 ..] });
+    const rev = if (hexSha(want)) want else blk: {
+        const ref = readSmall(a, io, try std.fs.path.join(a, &.{ hub, repo, "refs", want })) orelse return null;
+        const r = std.mem.trim(u8, ref, " \r\n");
+        if (!hexSha(r)) return null;
+        break :blk r;
+    };
+    const snapshot = try std.fs.path.join(a, &.{ hub, repo, "snapshots", rev });
+    return if (isDir(io, snapshot)) snapshot else null;
+}
+
 /// The checkpoint directory for ``model``, or null with ``problem`` set (no downloads: the cache must hold it).
 pub fn resolve(a: Allocator, io: std.Io, environ: ?*const std.process.Environ.Map, model: []const u8, problem: *[]const u8) !?[]const u8 {
     const home = if (environ) |e| e.get("HOME") orelse e.get("USERPROFILE") orelse "" else ""; // Windows sets USERPROFILE
     const expanded = if (std.mem.startsWith(u8, model, "~/")) try std.fs.path.join(a, &.{ home, model[2..] }) else model;
     if (isDir(io, expanded)) return expanded;
-    if (@import("gguf_refusal.zig").forPath(expanded)) |why| {
-        problem.* = why;
-        return null;
-    }
+    const ggufs = @import("gguf_view.zig");
+    if (ggufs.isGguf(expanded)) return ggufs.folder(a, io, home, expanded, problem);
+    // owner/name:QUANT picks one GGUF file of a cached repo
+    if (std.mem.lastIndexOfScalar(u8, model, ':')) |colon| if (std.mem.indexOfScalar(u8, model, '/') != null and colon > std.mem.indexOfScalar(u8, model, '/').?) {
+        const base = model[0..colon];
+        const quant = model[colon + 1 ..];
+        var why: []const u8 = "";
+        const snapshot = try snapshotOf(a, io, environ, home, base, &why) orelse {
+            problem.* = try std.fmt.allocPrint(a, "{s} is not in the Hugging Face cache: run lnet pull {s}", .{ base, model });
+            return null;
+        };
+        const file = try ggufs.pick(a, io, snapshot, base, quant, problem) orelse return null;
+        return ggufs.folder(a, io, home, file, problem);
+    };
     const at = std.mem.indexOfScalar(u8, model, '@');
     const id = if (at) |i| model[0..i] else model;
     const wanted = if (at) |i| model[i + 1 ..] else null;

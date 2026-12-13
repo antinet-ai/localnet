@@ -13,6 +13,7 @@ const rows = @import("../../core/row_projection.zig");
 const affine_mm = @import("../../core/affine_mm.zig");
 const tile_qmm = @import("../../core/tile_qmm.zig");
 const simd_bits = @import("../../core/simd_qmm_bits.zig");
+const gguf_qmm = @import("../../core/gguf_qmm.zig");
 const weights = @import("weights.zig");
 const contracts = @import("contracts.zig");
 const st = @import("state.zig");
@@ -54,6 +55,10 @@ pub const Model = struct {
     tiles: ?tile_qmm.Pipelines = null,
     /// Without tensor units, 2 to 32 rows (shared streams, draft windows) on simdgroup-matrix tiles: 8 rows a weight read.
     window_tiles: ?simd_bits.Pipelines = null,
+    /// A GGUF model: the file's header and table, and the block kernels.
+    gguf: ?ck.Gguf = null,
+    io: std.Io = undefined,
+    gguf_pipes: ?gguf_qmm.Pipelines = null,
 
     pub fn load(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !*Model {
         return loadOn(gpa, io, dir, null);
@@ -76,6 +81,9 @@ pub const Model = struct {
         m.head_norm = null;
         m.tfq5_store = null;
         m.tfq5_pipes = null;
+        m.gguf = null;
+        m.gguf_pipes = null;
+        m.io = io;
         m.device = try mtl.Device.init();
         errdefer m.device.deinit();
         // prompt chunks' GEMM and attention run on Metal 4 tensor units (M5 and later); earlier GPUs take window-sized chunks
@@ -86,13 +94,21 @@ pub const Model = struct {
         errdefer if (!m.shared_queue) m.queue.deinit();
         m.checkpoint = ck.Checkpoint.init(gpa);
         errdefer m.checkpoint.deinit();
-        const files = shards.shardFiles(gpa, io, dir) catch |err| blk: {
-            if (config.weights != .tfq5 or err != error.NoSafetensors) return err;
-            break :blk try anySafetensors(gpa, io, dir);
-        };
-        defer shards.freeShardFiles(gpa, files);
-        for (files) |path| try m.checkpoint.addFile(m.device, path, "");
-        if (config.weights == .tfq5) {
+        if (config.weights == .gguf) {
+            const path = try std.fs.path.joinZ(gpa, &.{ dir, "model.gguf" });
+            defer gpa.free(path);
+            m.gguf = try m.checkpoint.addGguf(io, m.device, path);
+            m.gguf_pipes = try gguf_qmm.Pipelines.load(m.device);
+            m.weights = try weights.loadGguf(gpa, m.device, &m.checkpoint, &m.gguf.?, &m.config);
+        } else {
+            const files = shards.shardFiles(gpa, io, dir) catch |err| blk: {
+                if (config.weights != .tfq5 or err != error.NoSafetensors) return err;
+                break :blk try anySafetensors(gpa, io, dir);
+            };
+            defer shards.freeShardFiles(gpa, files);
+            for (files) |path| try m.checkpoint.addFile(m.device, path, "");
+        }
+        if (config.weights == .gguf) {} else if (config.weights == .tfq5) {
             m.tfq5_store = try tfq5_store.Tfp5MetalStore.loadDir(gpa, io, m.device, dir);
             m.tfq5_pipes = try tfq5_metal.Pipelines.load(gpa, m.device);
             m.weights = try weights.loadTfq5(gpa, &m.checkpoint, &m.tfq5_store.?, &m.config);
@@ -103,6 +119,8 @@ pub const Model = struct {
             m.weights.deinit(gpa);
             if (m.tfq5_pipes) |*p| p.deinit();
             if (m.tfq5_store) |*s| s.deinit();
+            if (m.gguf_pipes) |*p| p.deinit();
+            if (m.gguf) |*g| g.deinit(io);
         }
         {
             const src = try contracts.glueSource(gpa);
@@ -192,7 +210,7 @@ pub const Model = struct {
 
     /// The most rows one forward may take: a prompt chunk on the tensor units, else a decode window.
     pub fn promptRows(m: *const Model) usize {
-        return if (m.tensor_units or m.tiles != null) st.prompt_rows else st.window_rows;
+        return if (m.tensor_units or m.tiles != null or m.gguf_pipes != null) st.prompt_rows else st.window_rows;
     }
 
     pub fn pipe(m: *const Model, g: Glue) mtl.Pipeline {
@@ -217,6 +235,8 @@ pub const Model = struct {
         m.weights.deinit(m.gpa);
         if (m.tfq5_pipes) |*p| p.deinit();
         if (m.tfq5_store) |*s| s.deinit();
+        if (m.gguf_pipes) |*p| p.deinit();
+        if (m.gguf) |*g| g.deinit(m.io);
         m.checkpoint.deinit();
         if (!m.shared_queue) m.queue.deinit();
         m.device.deinit();
