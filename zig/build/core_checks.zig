@@ -41,6 +41,27 @@ pub fn targets(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.bu
     b.step("tf-affine-ref", about).dependOn(&b.addInstallArtifact(exe, .{}).step);
 }
 
+/// test-gguf: the GGUF block kernels (rows, tiles, embedding rows) against the CPU reference on synthetic blocks.
+pub fn ggufQmm(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    metal: *std.Build.Module,
+    sources: *std.Build.Module,
+    test_step: *std.Build.Step,
+) void {
+    const tests = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("zig/src/core/gguf_qmm.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+        .imports = &.{ .{ .name = "metal", .module = metal }, .{ .name = "kernel_sources", .module = sources } },
+    }) });
+    const run = b.addRunArtifact(tests);
+    b.step("test-gguf", "GGUF Q4_0, Q8_0, Q4_K and Q6_K kernels against the CPU reference").dependOn(&run.step);
+    test_step.dependOn(&run.step);
+}
+
 /// tf-tile-check: the prompt tiles and their decode twin on synthetic matrices (any Mac's GPU), and the host test.
 pub fn tileQmm(
     b: *std.Build,

@@ -310,6 +310,8 @@ pub const qwen27_awq_w4a16 = @embedFile("qwen27/awq_w4a16.metal") ++ "\n" ++ @em
 pub const core_simd_qmm = @embedFile("core/simd_qmm.metal");
 /// 2- to 8-bit projections on the same tiles, rows written at a stride (core/simd_qmm_bits.zig).
 pub const core_simd_qmm_bits = @embedFile("core/simd_qmm_bits.metal");
+/// GGUF Q4_0, Q8_0, Q4_K and Q6_K blocks as stored: rows, prompt tiles and embedding rows (core/gguf_qmm.zig).
+pub const core_gguf_qmm = @embedFile("core/gguf_qmm.metal");
 /// The affine-quantized embedding gather's macro (core/affine_embed.metal), ahead of the glue that instantiates it.
 pub const core_affine_embed = @embedFile("core/affine_embed.metal");
 /// Step-5's glue at StepFun's rounding points: embed, norms, q/k rotation, gate, SwiGLU, residual adds.
