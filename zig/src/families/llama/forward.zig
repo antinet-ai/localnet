@@ -9,6 +9,7 @@ const tfq5_metal = @import("../../core/tfq5_metal.zig");
 const rows = @import("../../core/row_projection.zig");
 const affine_mm = @import("../../core/affine_mm.zig");
 const tile_qmm = @import("../../core/tile_qmm.zig");
+const simd_bits = @import("../../core/simd_qmm_bits.zig");
 const mv = @import("../../core/bf16_matvec.zig");
 const Model = @import("model.zig").Model;
 const Glue = @import("model.zig").Glue;
@@ -122,6 +123,13 @@ const Enc = struct {
             affine_mm.rowSums(e, p, @intCast(w.group), b(in), b(x.s.wq), @intCast(n_rows), k);
             const q = .{ .w = bo(w.w, w.w_off), .s = bo(w.scales, w.s_off), .b = bo(w.biases, w.b_off), .n = @as(u32, @intCast(w.n)), .k = k };
             affine_mm.denseBatch(e, p, b(in), b(x.s.wq), q, bo(out, out_off), @intCast(n_rows), 1, .{ .x_row = @intCast(w.k), .y_row = @intCast(ldy) });
+            return;
+        }
+        if (@constCast(x.m).window_tiles) |*wp| {
+            // before the M5: 8 rows a weight read on simdgroup-matrix tiles (the row kernel reads W every 2 rows); one
+            // or two rows take the scalar twin, whose bits equal the tiles', so a window's rows match a lone row's
+            const call = simd_bits.call(wp, w.bits, w.n, w.k, n_rows, ldy, n_rows <= 2, 0) catch unreachable;
+            simd_bits.encode(e, call, .{ .w = w.w, .w_off = w.w_off, .scales = w.scales, .s_off = w.s_off, .biases = w.biases, .b_off = w.b_off }, in, 0, out, out_off);
             return;
         }
         // validated at load (rows.affine); a forward has rows, and each caller's ldy holds the projection's n

@@ -12,6 +12,7 @@ const tfq5_store = @import("../../core/tfq5_metal_store.zig");
 const rows = @import("../../core/row_projection.zig");
 const affine_mm = @import("../../core/affine_mm.zig");
 const tile_qmm = @import("../../core/tile_qmm.zig");
+const simd_bits = @import("../../core/simd_qmm_bits.zig");
 const weights = @import("weights.zig");
 const contracts = @import("contracts.zig");
 const st = @import("state.zig");
@@ -51,6 +52,8 @@ pub const Model = struct {
     mm: ?affine_mm.Pipes,
     /// Without tensor units, an MLX checkpoint's prompt chunks on 32x32 simdgroup-matrix tiles (4, 6 or 8 bits, groups of 64).
     tiles: ?tile_qmm.Pipelines = null,
+    /// Without tensor units, 2 to 32 rows (shared streams, draft windows) on simdgroup-matrix tiles: 8 rows a weight read.
+    window_tiles: ?simd_bits.Pipelines = null,
 
     pub fn load(gpa: std.mem.Allocator, io: std.Io, dir: []const u8) !*Model {
         return loadOn(gpa, io, dir, null);
@@ -169,6 +172,7 @@ pub const Model = struct {
         if (!m.tensor_units) {
             m.rows = r;
             if (width.group == 64 and std.mem.indexOfScalar(u8, &tile_qmm.bit_widths, width.bits) != null) m.tiles = try tile_qmm.Pipelines.load(m.device);
+            if (width.group == 64 and std.mem.indexOfScalar(u8, &simd_bits.bit_widths, width.bits) != null) m.window_tiles = try simd_bits.Pipelines.load(m.device);
             return;
         }
         const text = try affine_mm.source(m.device, gpa, .{ .bits = width.bits, .group = width.group });
@@ -203,6 +207,7 @@ pub const Model = struct {
         if (m.head_norm) |p| p.deinit();
         if (m.mm) |pipes| for (pipes) |p| p.deinit();
         if (m.tiles) |*p| p.deinit();
+        if (m.window_tiles) |*p| p.deinit();
         if (m.rows) |*r| r.deinit();
         m.inv.deinit();
         if (m.tensor_units) for (m.gemm) |row| for (row) |p| p.deinit();

@@ -43,6 +43,7 @@ pub const Metal = struct {
     room: ?Room = null, // the prompt cache, which takes what the ledger leaves
     slots: ?Slots = null, // --drafter's slots, admitted with their streams
     tokens: mtl.Buffer, // u32 [ring]
+    drawn: mtl.Buffer, // u32 [batch_rows]: a shared window's tokens drawn on the GPU
     next: u64 = 0, // the next free token slot
     landed: u64 = 0, // slots below it are written
     flights: std.ArrayList(Flight) = .empty,
@@ -57,7 +58,9 @@ pub const Metal = struct {
         errdefer prompt.deinit();
         const tokens = try model.device.buffer(ring * 4, mtl.ResourceOptions.shared);
         errdefer tokens.deinit();
-        out.* = .{ .gpa = gpa, .model = model, .options = options, .scratch = scratch, .prompt = prompt, .tokens = tokens, .values = try gpa.alloc(f32, model.config.vocab), .ledger = .{ .limit = options.budget } };
+        const drawn = try model.device.buffer(st.batch_rows * 4, mtl.ResourceOptions.shared);
+        errdefer drawn.deinit();
+        out.* = .{ .gpa = gpa, .model = model, .options = options, .scratch = scratch, .prompt = prompt, .tokens = tokens, .drawn = drawn, .values = try gpa.alloc(f32, model.config.vocab), .ledger = .{ .limit = options.budget } };
         return out;
     }
 
@@ -65,6 +68,7 @@ pub const Metal = struct {
         self.drain() catch {};
         self.flights.deinit(self.gpa);
         self.tokens.deinit();
+        self.drawn.deinit();
         self.gpa.free(self.values);
         self.setResident(null);
         var it = self.caches.valueIterator();
@@ -136,6 +140,51 @@ pub const Metal = struct {
             if (mask.len > 0 and !lanes.grammar.allows(mask, id)) v.* = -std.math.inf(f32);
         }
         return gpu_full.sample(self.gpa, self.values, t, @intCast(position), null);
+    }
+
+    /// Every row of a shared window drawn at once on the GPU (tf_sample_full, gpu_full's twin) into `drawn`, when every
+    /// row samples (temperature above 0) and none carries a grammar mask; false leaves the rows to the host draw.
+    fn drawRows(self: *Metal, windows: []const be.Window, total: usize) !bool {
+        if (total < 2) return false;
+        var seeds: [2 * st.batch_rows]u32 = @splat(0);
+        var positions: [st.batch_rows]u32 = @splat(0);
+        var cfgs: [4 * st.batch_rows]f32 = @splat(0);
+        var caps: [st.batch_rows]u32 = @splat(0);
+        var at: usize = 0;
+        for (windows) |w| {
+            const t = sampled(w.stream.sampling) orelse return false;
+            if (w.masks.len > 0) return false;
+            const rule = lanes.gpu_rule.rule(t);
+            for (w.positions[0..w.rows()]) |p| {
+                seeds[2 * at ..][0..2].* = rule.seedHalves();
+                positions[at] = @intCast(p);
+                cfgs[4 * at ..][0..4].* = rule.cfg();
+                caps[at] = rule.top_k;
+                at += 1;
+            }
+        }
+        const pool = mtl.objc.Pool.push();
+        defer pool.pop();
+        const cb = self.model.queue.commandBuffer();
+        const e = cb.compute(.serial);
+        e.setPipeline(self.model.sample_full);
+        e.setBuffer(self.scratch.logits_all, 0, 0);
+        e.setBytes(std.mem.sliceAsBytes(seeds[0 .. 2 * total]), 1);
+        e.setBytes(std.mem.sliceAsBytes(positions[0..total]), 2);
+        e.setBytes(std.mem.sliceAsBytes(cfgs[0 .. 4 * total]), 3);
+        e.setBytes(std.mem.sliceAsBytes(caps[0..total]), 4);
+        e.setBuffer(self.drawn, 0, 5);
+        e.setBuffer(self.drawn, 0, 6);
+        e.setValue(@as(u32, @intCast(self.model.config.vocab)), 7);
+        e.dispatchGroups(mtl.Size.of(total, 1, 1), mtl.Size.of(1024, 1, 1));
+        e.end();
+        cb.commit();
+        cb.wait();
+        if (cb.failure()) |msg| {
+            std.log.err("llama: shared draw: {s}", .{msg});
+            return error.GpuFailed;
+        }
+        return true;
     }
 
     fn sampled(sampling: ?lanes.Sampling) ?lanes.Sampling {
@@ -352,6 +401,7 @@ pub const Metal = struct {
         }
         try fwd.runShared(self.model, &self.scratch, segments[0..windows.len], ids[0..total], .{ .all = true });
         const all = self.scratch.logits_all.slice(u16, total * vocab);
+        const on_gpu = try self.drawRows(windows, total);
         var base: usize = 0;
         for (windows, out, segments[0..windows.len]) |w, o, seg| {
             const rows = seg.rows;
@@ -360,7 +410,7 @@ pub const Metal = struct {
             for (0..rows) |r| {
                 const l = all[(base + r) * vocab ..][0..vocab];
                 const mask = if (w.masks.len >= (r + 1) * words) w.masks[r * words ..][0..words] else &.{};
-                o.sampled[r] = try self.draw(l, w.stream.sampling, w.positions[r], mask);
+                o.sampled[r] = if (on_gpu) self.drawn.slice(u32, total)[base + r] else try self.draw(l, w.stream.sampling, w.positions[r], mask);
                 if (o.rows.len == rows) o.rows[r] = row(l, o.sampled[r], w.stream.logprobs orelse 0);
             }
             // the last kept row's logits are the next first draw's (the lane core keeps every row here)
