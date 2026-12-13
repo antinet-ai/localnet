@@ -25,7 +25,7 @@ test "confidential: off by default, and a plain start with HOME, PATH and HF_* s
     try t.expectEqual(@as(?[]const u8, null), try confidential.refusal(a, try parse(a, &.{"m"}), &env));
     var clean: std.process.Environ.Map = .init(a);
     for ([_][]const u8{ "HOME", "PATH", "TMPDIR", "HF_HUB_CACHE", "HF_HUB_OFFLINE", "HF_HOME" }) |name| try clean.put(name, "x");
-    const on = try parse(a, &.{ "m", "--confidential", "--dashboard", "--prompt-cache-gib", "0" });
+    const on = try parse(a, &.{ "m", "--confidential", "--stats", "--prompt-cache-gib", "0" });
     try t.expect(on.confidential);
     try t.expectEqual(@as(?[]const u8, null), try confidential.refusal(a, on, &clean));
 }

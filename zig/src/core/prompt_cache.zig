@@ -95,8 +95,8 @@ pub const Entry = struct {
     bytes: u64,
     born: u32, // the prompt length of the request that kept it (a reply's end and its warm pass: that reply's): a later turn's is longer
     used: u64, // the store's clock at its last keep or resume
-    seen: Seen = .{}, // wall-clock created and last-use times and resumes, for the dashboard (never policy)
-    resume_credit: u2 = 0, // bounded policy metadata, separate from dashboard history
+    seen: Seen = .{}, // wall-clock created and last-use times and resumes, for /stats (never policy)
+    resume_credit: u2 = 0, // bounded policy metadata, separate from /stats history
     last: []u32, // the last prompt that kept or resumed it
     shared: bool = false, // kept at a shared system block's cut: other conversations resume it, so its own never supersedes it
     rewind: bool = false, // selected as a rewind: a reply born with this request does not supersede it
@@ -591,7 +591,7 @@ pub const Store = struct {
 };
 pub const note = @import("prompt_cache_note.zig").note; // a line on the engine's log (tests stay quiet)
 pub const Seen = @import("prompt_cache_status.zig").Seen;
-pub const status = @import("prompt_cache_status.zig"); // read-only copies for /stats and the dashboard
+pub const status = @import("prompt_cache_status.zig"); // read-only copies for /stats
 pub const budget_fallback = @import("prompt_cache_budget.zig");
 test {
     _ = @import("prompt_cache_tests.zig");

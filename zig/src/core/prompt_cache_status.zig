@@ -1,13 +1,13 @@
-//! Read-only copies of the prompt cache and the disk tier for the dashboard: plain data, no store touched.
+//! Read-only copies of the prompt cache and the disk tier for /stats: plain data, no store touched.
 const std = @import("std");
 const pc = @import("prompt_cache.zig");
 const status = @import("engine_status.zig").Status;
 const chain = @import("rows_chain.zig");
 
-/// Set by the server before an engine loads when `--dashboard` is on; off, kept states are not named (no prefix hash).
+/// Set by the server before an engine loads when `--stats` is on; off, kept states are not named (no prefix hash).
 pub var named: std.atomic.Value(bool) = .init(false);
 
-/// An entry's wall-clock times and resumes: shown on the dashboard, never read by eviction (`used` orders that).
+/// An entry's wall-clock times and resumes: shown in /stats, never read by eviction (`used` orders that).
 pub const Seen = struct {
     id: chain.Stem = @splat(0), // the state's name stem: its `.st` file's name when the store keeps it on disk
     created_ms: i64 = 0,
@@ -19,7 +19,7 @@ pub const Seen = struct {
         return .{ .created_ms = t, .last_ms = t };
     }
 
-    /// A new entry's times, and its disk-tier name (no tier: an empty identity); hashed only for the dashboard.
+    /// A new entry's times, and its disk-tier name (no tier: an empty identity); hashed only for /stats.
     pub fn of(s: *const pc.Store, tokens: []const u32, spans: []const [2]u32, starts: []const u32, at: u32) Seen {
         var out = now();
         if (!named.load(.monotonic)) return out;

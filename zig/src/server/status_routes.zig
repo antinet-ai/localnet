@@ -1,4 +1,4 @@
-//! GET /health, /v1/models and one model's /v1/models/{id}, /metrics, and the opt-in dashboard.
+//! GET /health, /v1/models and one model's /v1/models/{id}, /metrics, and the opt-in /stats.
 const std = @import("std");
 const api = @import("engine_api");
 const json = @import("json");
@@ -216,17 +216,8 @@ test "the fallback body hides engine counts the parked stub answered, also while
     try std.testing.expect(!parkedView(snap, .{ .healthy = false, .running = 2 }, false).parked); // a resident host's last counts
 }
 
-pub fn dashboard(srv: *Server, conn: *Conn, a: Allocator) void {
-    if (!srv.config.dashboard) return routes.unknown(conn, a);
-    conn.startResponse(200, null) catch return;
-    conn.addHeader("Content-Type", "text/html; charset=utf-8") catch return;
-    var len: [24]u8 = undefined;
-    conn.addHeader("Content-Length", std.fmt.bufPrint(&len, "{d}", .{dashboard_page.len}) catch return) catch return;
-    conn.finish(dashboard_page) catch {};
-}
-
 pub fn stats(srv: *Server, conn: *Conn, a: Allocator) void {
-    if (!srv.config.dashboard) return routes.unknown(conn, a);
+    if (!srv.config.stats) return routes.unknown(conn, a);
     // --allow-switch: between models there is no engine to read; the switch object says where it stands
     _ = model_switch.lockRead(srv);
     const built = statsBody(srv, a);
@@ -236,7 +227,7 @@ pub fn stats(srv: *Server, conn: *Conn, a: Allocator) void {
     routes.sendValue(conn, a, one.code, one.value);
 }
 
-/// The dashboard snapshot, built under the switch's lock so its counters and name are one generation.
+/// The /stats snapshot, built under the switch's lock so its counters and name are one generation.
 fn statsBody(srv: *Server, a: Allocator) !One {
     if (srv.switch_state) |sw| if (model_switch.switching(sw)) {
         const o = try json.newObject(a);
@@ -293,8 +284,6 @@ fn medianMs(h: @import("metrics.zig").Histogram) ?f64 {
     }
     return null;
 }
-
-const dashboard_page = @embedFile("dashboard.html");
 
 test "model discovery reports fitted engine context equally for its served name and aliases" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);

@@ -171,17 +171,13 @@ fn get(srv: *Server, conn: *Conn, a: Allocator) void {
     if (media_jobs.itemPath(route)) |id| return media_jobs.get(srv, conn, a, null, id);
     if (std.mem.eql(u8, route, "/metrics") or std.mem.eql(u8, route, "/v1/metrics")) return status.metrics(srv, conn, a);
     if (std.mem.eql(u8, route, "/v1/load")) return @import("load_metrics.zig").get(srv, conn, a);
-    if (std.mem.eql(u8, route, "/dashboard")) return status.dashboard(srv, conn, a);
     if (std.mem.eql(u8, route, "/stats")) return status.stats(srv, conn, a);
-    if (std.mem.eql(u8, route, "/myelin")) return myelin_routes.view(srv, conn, a);
     if (std.mem.eql(u8, route, "/v1/myelin/status")) return myelin_routes.status(srv, conn, a);
     if (std.mem.eql(u8, route, "/v1/myelin/events")) return myelin_routes.events(srv, conn, a);
     if (std.mem.eql(u8, route, "/v1/myelin/source")) return myelin_routes.source(srv, conn, a);
     if (std.mem.eql(u8, route, "/v1/myelin/receipts")) return myelin_routes.receipts(srv, conn, a);
     if (std.mem.eql(u8, route, "/v1/myelin/graph")) return myelin_routes.graph(srv, conn, a);
     if (std.mem.eql(u8, route, "/v1/myelin/export-pckg")) return myelin_routes.exportPckg(srv, conn, a);
-    if (std.mem.eql(u8, route, "/slide")) return slide.view(srv, conn, a);
-    if (std.mem.startsWith(u8, route, "/slide/")) return slide.script(srv, conn, a, route["/slide/".len..]);
     if (std.mem.eql(u8, route, "/v1/slide/graph")) {
         // the graph is read out of the resident engine: a switch between models owns it (#4816)
         const model_switch = @import("model_switch.zig");

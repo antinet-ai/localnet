@@ -20,14 +20,13 @@ const benchmark = @import("benchmark.zig");
 const checkpoint_cli = @import("checkpoint_cli");
 const server_start = @import("start_cli.zig");
 const pdf_worker = @import("pdf_worker.zig");
-const web_cli = @import("web_cli.zig");
 const chat_cli = @import("chat_cli.zig");
 const launch_cli = @import("launch_cli.zig");
 const device_cli = @import("device_cli.zig");
 const mcp = @import("mcp.zig");
 
 const usage_line = "usage: lnet serve [-h] [--config FILE.toml] [--host HOST] [--port PORT] [--unix-socket PATH] [--listen-fd N] [--name NAME] [--chat-template FILE]" ++
-    " [--alias ALIAS] [--allowed-host NAME] [--allowed-origin ORIGIN] [--cors-origin ORIGIN] [--stall-seconds N] [--stall-exit] [--api-key API_KEY] [--api-key-file API_KEY_FILE] [--metrics-open] [--dashboard] [--log-json]" ++
+    " [--alias ALIAS] [--allowed-host NAME] [--allowed-origin ORIGIN] [--cors-origin ORIGIN] [--stall-seconds N] [--stall-exit] [--api-key API_KEY] [--api-key-file API_KEY_FILE] [--metrics-open] [--stats] [--log-json]" ++
     " [--max-inflight N] [--max-inflight-per-key N] [--requests-per-second N] [--request-burst N]" ++
     " [--max-connections N] [--max-connections-per-address N] [--trusted-proxy ADDRESS]" ++
     " [--context CONTEXT] [--profile stable] [--speed-up SETTINGS] [--prompt-cache-gib PROMPT_CACHE_GIB] [--prompt-cache-disk DIR]" ++
@@ -79,14 +78,10 @@ pub fn main(init: std.process.Init) !u8 {
     // help and a bare run lead with what this machine runs: the saved profile, or a quick scan with no driver
     if (argv.len == 2 and (std.mem.eql(u8, argv[1], "--help") or std.mem.eql(u8, argv[1], "-h") or std.mem.eql(u8, argv[1], "help"))) {
         try std.Io.File.stdout().writeStreamingAll(io, device_cli.summary(init));
-        try std.Io.File.stdout().writeStreamingAll(io, "usage: lnet --version | capabilities --json | device [--json] [--rescan] | models [--json] | info MODEL | pull REPO[@REVISION] | rm REPO[@REVISION] | tfq3 MODEL [flags] | log [list|show ID|follow] [PATH] | slide rollback FOLDER | slide {pin|unpin} ID [flags] | web [ARGS...] | launch <agent> [args...] | slide audit [flags] | serve MODEL [flags] | serve --router [flags] | benchmark MODEL [flags] | chat [MODEL] [flags] | mcp\n" ++ usage_line);
+        try std.Io.File.stdout().writeStreamingAll(io, "usage: lnet --version | capabilities --json | device [--json] [--rescan] | models [--json] | info MODEL | pull REPO[@REVISION] | rm REPO[@REVISION] | tfq3 MODEL [flags] | log [list|show ID|follow] [PATH] | slide rollback FOLDER | slide {pin|unpin} ID [flags] | launch <agent> [args...] | slide audit [flags] | serve MODEL [flags] | serve --router [flags] | benchmark MODEL [flags] | chat [MODEL] [flags] | mcp\n" ++ usage_line);
         return 0;
     }
     if (argv.len >= 2 and std.mem.eql(u8, argv[1], "device")) return device_cli.main(init, argv[2..]);
-    if (argv.len >= 2 and std.mem.eql(u8, argv[1], "web")) {
-        const options = @import("build_options");
-        return web_cli.main(init, argv[2..], .{ .version = options.version, .is_release = options.is_release });
-    }
     if (argv.len >= 2 and std.mem.eql(u8, argv[1], "launch")) {
         var launch_out: [1024]u8 = undefined;
         var launch_writer = std.Io.File.stdout().writerStreaming(io, &launch_out);
@@ -175,7 +170,7 @@ pub fn main(init: std.process.Init) !u8 {
     }
     // taken once, before the load: serving keeps the parent recorded now, so an exit during the load stops it
     const inherited = if (args.listen_fd) |fd| @import("listen_fd.zig").open(fd) orelse return 2 else null;
-    api.prompt_cache.status.named.store(args.dashboard, .monotonic); // before any store keeps a state
+    api.prompt_cache.status.named.store(args.stats, .monotonic); // before any store keeps a state
     if (witness.refusal(args, witness.keysNamed(a, args, init.environ_map.get("LNET_API_KEY") orelse ""))) |why| {
         std.debug.print("lnet: {s}\n", .{why});
         return 2;

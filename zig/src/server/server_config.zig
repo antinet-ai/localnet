@@ -41,7 +41,7 @@ pub const Config = struct {
     keep_warm_s: i64 = 900, // seconds the idle keepalive runs after the last request ends (0: off)
     /// Seconds of idle past the last request before the engine closes; the next request reloads it (0: never).
     idle_unload_s: i64 = 0,
-    dashboard: bool = false,
+    stats: bool = false,
     /// Sampling when a request names none (generation_config.json and the serve flags), or null for greedy.
     default_sampling: ?Value = null,
     /// --instruct-sampling's set, for a sampled chat request with thinking off (family_sampling.resolveInstruct).

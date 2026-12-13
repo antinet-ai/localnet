@@ -1,4 +1,4 @@
-//! Live /myelin Web UI and /v1/myelin Open-Kernel HTTP + SSE API for the LocalNet Myelin self-evolving runtime.
+//! The /v1/myelin Open-Kernel HTTP + SSE API for the LocalNet Myelin self-evolving runtime.
 const std = @import("std");
 const api = @import("engine_api");
 const json = @import("json");
@@ -9,20 +9,7 @@ const Server = @import("server.zig").Server;
 const Conn = @import("http_conn.zig").Conn;
 const Allocator = std.mem.Allocator;
 
-// The page in five files under the 600-line cap: markup, the guide, its hover help, then the script in two parts.
-const page = @embedFile("myelin.html") ++ @embedFile("myelin_guide.html") ++ @embedFile("myelin_help.html") ++
-    @embedFile("myelin_script.html") ++ @embedFile("myelin_actions.html");
 const disabled_json = "{\"enabled\":false,\"mode\":\"baseline\",\"message\":\"Start lnet serve with --myelin to enable the live LocalNet Myelin runtime.\"}";
-
-/// GET /myelin: serves the zero-dependency live Myelin telemetry & Open-Kernel sandbox dashboard.
-pub fn view(_: *Server, conn: *Conn, _: Allocator) void {
-    conn.startResponse(200, null) catch return;
-    conn.addHeader("Content-Type", "text/html; charset=utf-8") catch return;
-    conn.addHeader("Cache-Control", "no-store") catch return;
-    var len: [24]u8 = undefined;
-    conn.addHeader("Content-Length", std.fmt.bufPrint(&len, "{d}", .{page.len}) catch return) catch return;
-    conn.finish(page) catch {};
-}
 
 /// GET /v1/myelin/status: full JSON snapshot of matmul shapes, open kernels, model profile, witness, and receipts.
 pub fn status(srv: *Server, conn: *Conn, a: Allocator) void {

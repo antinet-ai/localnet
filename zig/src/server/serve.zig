@@ -253,7 +253,7 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
         .phase_metrics = if (env(s, "LNET_PHASE_METRICS")) |v| std.mem.eql(u8, v, "1") else false,
         .cache_why = @import("sys").environment.value(bool, "TF_CACHE_WHY", env(s, "TF_CACHE_WHY"), false) catch return 1,
         .spark_stats = spark_stats,
-        .dashboard = args.dashboard,
+        .stats = args.stats,
         .compact_at = if (args.compact_auto) .{ .auto = {} } else if (args.compact_fraction) |f| .{ .fraction = f } else null,
         .compact_keep = args.compact_keep,
         .compact_memory = args.compact_memory,

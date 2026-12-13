@@ -72,7 +72,7 @@ test "an entry's id is its state name's stem, as the disk tier names the file" {
     const gpa = std.testing.allocator;
     var s = pc.Store{ .gpa = gpa, .family = .{ .ptr = @ptrFromInt(1), .vtable = &vtable }, .rules = .{}, .budget = 1 << 20 };
     const tokens = [_]u32{ 5, 6, 7, 8 };
-    try std.testing.expectEqual(@as(@FieldType(status.Seen, "id"), @splat(0)), status.Seen.of(&s, &tokens, &.{}, &.{}, 3).id); // dashboard off
+    try std.testing.expectEqual(@as(@FieldType(status.Seen, "id"), @splat(0)), status.Seen.of(&s, &tokens, &.{}, &.{}, 3).id); // --stats off
     status.named.store(true, .monotonic);
     defer status.named.store(false, .monotonic);
     const seen = status.Seen.of(&s, &tokens, &.{}, &.{}, 3);

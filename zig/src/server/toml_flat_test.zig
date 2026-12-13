@@ -31,7 +31,7 @@ test "flat TOML: scalars, comments and line ends decode in file order" {
         \\port=8080
         \\  temperature   =   0.6
         \\thinking = false
-        \\dashboard = true
+        \\stats = true
         \\path = 'C:\raw\n'
         \\"quoted key" = "a # not a comment"
         \\'lit-key' = ""

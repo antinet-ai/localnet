@@ -433,7 +433,7 @@ test "malformed heads cannot hide origins and public exceptions do not open othe
         const req = try std.fmt.allocPrint(a, "GET /health HTTP/1.1\r\nHost: localhost\r\n{s}\r\nConnection: close\r\n\r\n", .{headers});
         try std.testing.expect(std.mem.startsWith(u8, try exchange(a, lis.port(), req), "HTTP/1.1 400 "));
     }
-    for ([_][]const u8{ "POST", "DELETE", "HEAD", "PUT" }) |method| for ([_][]const u8{ "/health", "/metrics", "/slide", "/slide/data.js" }) |path| {
+    for ([_][]const u8{ "POST", "DELETE", "HEAD", "PUT" }) |method| for ([_][]const u8{ "/health", "/metrics" }) |path| {
         const req = try std.fmt.allocPrint(a, "{s} {s} HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", .{ method, path });
         try std.testing.expect(std.mem.startsWith(u8, try exchange(a, lis.port(), req), "HTTP/1.1 401 "));
     };
@@ -529,7 +529,7 @@ test "HEAD refusals preserve representation lengths without sending any body byt
     const accept = try std.Thread.spawn(.{}, server.Server.serve, .{ srv, lis, &stop });
     defer quiesce(srv, &stop, accept);
     const representation = try bodyOf(try exchange(a, lis.port(), models_open));
-    for ([_][]const u8{ "/health", "/slide", "/v1/models" }) |path| {
+    for ([_][]const u8{ "/health", "/v1/models" }) |path| {
         for ([_][]const u8{ "", "x-api-key: wrong\r\n" }) |credential| {
             const req = try std.fmt.allocPrint(a, "HEAD {s} HTTP/1.1\r\nHost: localhost\r\n{s}Connection: close\r\n\r\n", .{ path, credential });
             const reply = try exchange(a, lis.port(), req);

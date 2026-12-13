@@ -570,7 +570,7 @@ pub fn nowNs() i128 {
     return @as(i128, t.sec) * std.time.ns_per_s + t.nsec;
 }
 
-/// Wall clock, ms since the epoch: what `used` is not, and what the dashboard shows.
+/// Wall clock, ms since the epoch: what `used` is not, and what /stats shows.
 pub fn wallMs() i64 {
     var t: platform.c.timespec = undefined;
     _ = platform.c.clock_gettime(platform.c.CLOCK.REALTIME, &t);

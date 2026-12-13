@@ -54,7 +54,7 @@ test "status: a read parked in a slow source read does not block the next read" 
     try host.start();
     defer host.stop();
 
-    // The reader's first status read parks inside health.read: a dashboard polling a slow backend counter.
+    // The reader's first status read parks inside health.read: a client polling a slow backend counter.
     const Reader = struct {
         fn run(engine: api.Engine, gated: *Gate) void {
             _ = gated;

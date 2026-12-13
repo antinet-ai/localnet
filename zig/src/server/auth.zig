@@ -278,10 +278,10 @@ fn isSpace(cp: u21) bool {
     };
 }
 
-/// Every route needs a key except the explicit public page, health and opened metrics paths.
+/// Every route needs a key except health and opened metrics paths.
 pub fn gated(raw_path: []const u8, metrics_open: bool) bool {
     const path = routePath(raw_path);
-    if (path.len == 0 or std.mem.eql(u8, path, "/health") or std.mem.eql(u8, path, "/slide") or publicAsset(path)) return false;
+    if (path.len == 0 or std.mem.eql(u8, path, "/health")) return false;
     if (metrics_open and (std.mem.eql(u8, path, "/metrics") or std.mem.eql(u8, path, "/v1/metrics") or std.mem.eql(u8, path, "/v1/load"))) return false;
     return true;
 }
@@ -479,13 +479,6 @@ test {
 
 pub fn gatedRequest(method: []const u8, raw_path: []const u8, metrics_open: bool) bool {
     return !std.mem.eql(u8, method, "GET") or gated(raw_path, metrics_open);
-}
-
-fn publicAsset(path: []const u8) bool {
-    for ([_][]const u8{ "data.js", "panel.js", "flat.js", "scene.js", "tower.js", "fx.js", "bloom.js", "layout.js" }) |name| {
-        if (std.mem.startsWith(u8, path, "/slide/") and std.mem.eql(u8, path[7..], name)) return true;
-    }
-    return false;
 }
 
 test "security: every System One alias requires a key" {

@@ -488,7 +488,7 @@ pub const Stub = struct {
     fn cancelFn(_: *anyopaque, _: api.Id) void {}
 
     fn statusFn(_: *anyopaque, out: *api.Status, _: []u32) void {
-        out.* = .{ .healthy = false }; // /health 503 and the dashboard's unavailable state while parked
+        out.* = .{ .healthy = false }; // /health 503 and /stats' unavailable state while parked
     }
 
     fn memoryFn(_: *anyopaque, _: bool) ?api.Memory {

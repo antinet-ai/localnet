@@ -55,7 +55,7 @@ test "serve --config: locate finds the flag as parse consumes arguments" {
     defer f.deinit();
     const a = f.arena.allocator();
     try t.expect(try config.locate(a, &.{ "m", "--port", "1" }, &f.u) == null);
-    const spaced = (try config.locate(a, &.{ "m", "--port", "1", "--config", "a.toml", "--dashboard" }, &f.u)).?;
+    const spaced = (try config.locate(a, &.{ "m", "--port", "1", "--config", "a.toml", "--stats" }, &f.u)).?;
     try t.expectEqualDeep(config.Found{ .path = "a.toml", .at = 3, .width = 2, .model = true }, spaced);
     const joined = (try config.locate(a, &.{ "--config=dir/a.TOML", "m" }, &f.u)).?;
     try t.expectEqualDeep(config.Found{ .path = "dir/a.TOML", .at = 0, .width = 1, .model = true }, joined);
@@ -89,7 +89,7 @@ test "serve --config: each kind of flag takes its values and refuses the rest by
     try f.tokens("chat-template = \"-x\"\nname = \"\"\n", &.{ "--chat-template=-x", "--name=" });
     try f.tokens("alias = \"a\"\n", &.{"--alias=a"});
     try f.tokens("alias = [\"a\", \"b\"]\napi_key = []\n", &.{ "--alias=a", "--alias=b" });
-    try f.tokens("dashboard = true\nmetrics-open = false\n", &.{"--dashboard"});
+    try f.tokens("stats = true\nmetrics-open = false\n", &.{"--stats"});
     try f.tokens("thinking = false\n", &.{"--no-thinking"});
     // a pair of switches has one key, the positive one
     try f.refused("no-thinking = false\n", 1, "--no-thinking has the switch --thinking: write thinking = true");
@@ -104,9 +104,9 @@ test "serve --config: each kind of flag takes its values and refuses the rest by
     try f.refused("alias = true\n", 1, "--alias takes values, not true or false");
     try f.refused("# aliases\nalias = [\"a\",\n  false]\n", 3, "an array holds strings only: quote each item");
     try f.refused("alias = [1]\n", 1, "an array holds strings only: quote each item");
-    try f.refused("dashboard = \"yes\"\n", 1, "--dashboard is a switch: use true or false");
-    try f.refused("dashboard = 1\n", 1, "--dashboard is a switch: use true or false");
-    try f.refused("dashboard = [\"true\"]\n", 1, "--dashboard is a switch: use true or false");
+    try f.refused("stats = \"yes\"\n", 1, "--stats is a switch: use true or false");
+    try f.refused("stats = 1\n", 1, "--stats is a switch: use true or false");
+    try f.refused("stats = [\"true\"]\n", 1, "--stats is a switch: use true or false");
     try f.refused("max-tokens = 1\nmax_tokens = 2\n", 2, "--max-tokens is set twice ('max_tokens' and its other spelling)");
     try f.refused("model = 7\n", 1, "model takes a string");
     try f.refused("model = [\"m\"]\n", 1, "model takes a string");
@@ -132,9 +132,9 @@ test "serve --config: the file's model yields to the command line's, and its fla
     try t.expectEqual(@as(usize, 4), named.len); // --alias on the command line replaces the file's list
     // --config between other arguments leaves them in order
     const a = f.arena.allocator();
-    const argv: []const []const u8 = &.{ "m", "--dashboard", "--config=f.toml", "--port", "3" };
+    const argv: []const []const u8 = &.{ "m", "--stats", "--config=f.toml", "--port", "3" };
     const out = try config.merge(a, argv, (try config.locate(a, argv, &f.u)).?, "port = 1\n", &f.u);
-    for ([_][]const u8{ "--port=1", "m", "--dashboard", "--port", "3" }, out.argv) |w, g| try t.expectEqualStrings(w, g);
+    for ([_][]const u8{ "--port=1", "m", "--stats", "--port", "3" }, out.argv) |w, g| try t.expectEqualStrings(w, g);
     try t.expectEqualStrings("f.toml", out.path.?);
     try t.expectEqual(@as(usize, 1), out.options);
 }
@@ -183,18 +183,18 @@ test "serve --config: a file parses as its flags typed by hand, and the command 
         \\context = 131072
         \\temperature = 0.6
         \\thinking = false
-        \\dashboard = true
+        \\stats = true
         \\alias = ["a", "b"]
         \\compact-at = "auto"
         \\prompt_cache_gib = 2.5
     ;
-    const typed: []const []const u8 = &.{ "org/Model", "--host", "0.0.0.0", "--port", "9000", "--context", "131072", "--temperature", "0.6", "--no-thinking", "--dashboard", "--alias", "a", "--alias", "b", "--compact-at", "auto", "--prompt-cache-gib", "2.5" };
+    const typed: []const []const u8 = &.{ "org/Model", "--host", "0.0.0.0", "--port", "9000", "--context", "131072", "--temperature", "0.6", "--no-thinking", "--stats", "--alias", "a", "--alias", "b", "--compact-at", "auto", "--prompt-cache-gib", "2.5" };
     const from_file = try cli.parse(a, try f.merged(text, &.{}), &f.u);
     const by_hand = try cli.parse(a, typed, &f.u);
     try t.expectEqualDeep(by_hand, from_file);
     try t.expectEqualDeep(try cli.request(a, "d", "t", by_hand), try cli.request(a, "d", "t", from_file));
     try t.expectEqual(@as(u16, 9000), from_file.port);
-    try t.expect(!from_file.thinking and from_file.dashboard and from_file.compact_auto);
+    try t.expect(!from_file.thinking and from_file.stats and from_file.compact_auto);
 
     const over = try cli.parse(a, try f.merged(text, &.{ "other/model", "--port", "9001", "--thinking", "--alias", "z", "--compact-at", "0.5", "--temperature=0" }), &f.u);
     try t.expectEqualStrings("other/model", over.model);
@@ -213,7 +213,7 @@ test "serve --config: a file parses as its flags typed by hand, and the command 
     try t.expectEqualStrings("b.example", keys.allowed_host[0]);
     try t.expectEqualStrings("kept", keys.alias[0]); // a list the command line does not name stays the file's
     try t.expectEqualStrings("0.0.0.0", over.host); // what the command line does not name stays the file's
-    try t.expect(over.dashboard);
+    try t.expect(over.stats);
 
     // flags that refuse each other do so across the file and the command line
     if (@import("builtin").os.tag != .windows) {
@@ -267,9 +267,9 @@ test "serve --config: expand reads the file, passes other commands through and n
     const dir = try std.fmt.allocPrint(a, ".zig-cache/tmp/{s}", .{tmp.sub_path});
     try tmp.dir.writeFile(t.io, .{ .sub_path = "serve.toml", .data = "model = \"org/Model\"\nport = 9000\n", .flags = .{ .permissions = owner_only } });
     const path = try std.fs.path.join(a, &.{ dir, "serve.toml" });
-    const read = try config.expand(a, &.{ "--config", path, "--dashboard" }, &f.u);
+    const read = try config.expand(a, &.{ "--config", path, "--stats" }, &f.u);
     try t.expectEqual(@as(usize, 3), read.argv.len);
-    for ([_][]const u8{ "org/Model", "--port=9000", "--dashboard" }, read.argv) |w, g| try t.expectEqualStrings(w, g);
+    for ([_][]const u8{ "org/Model", "--port=9000", "--stats" }, read.argv) |w, g| try t.expectEqualStrings(w, g);
     try t.expectEqualStrings(try std.fmt.allocPrint(a, "--config {s} supplied 2 options, read before the command line's", .{path}), (try config.note(a, read)).?);
     try t.expectEqualStrings("--config x.toml supplied 1 option, read before the command line's", (try config.note(a, .{ .argv = &.{}, .path = "x.toml", .options = 1 })).?);
 

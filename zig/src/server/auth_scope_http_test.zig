@@ -88,7 +88,7 @@ pub const Harness = struct {
             .enable_thinking = false,
             .use_drafts = false,
             .keep_warm_s = 0,
-            .dashboard = true,
+            .stats = true,
             .browser = .{ .cors_origins = h.cors_origins },
             .confidential = h.confidential,
         }, keys);
@@ -256,7 +256,7 @@ test "auth scopes HTTP: inference and read are separate grants and full keys kee
         try expectStatus(try h.ask(a, "GET", path, key, ""), 200);
     try expectStatus(try h.ask(a, "GET", "/v1/models/other", "read-secret", ""), 404);
     try expectStatus(try h.ask(a, "GET", "/v1/models/m", "", ""), 401);
-    for ([_][]const u8{ "/metrics", "/v1/metrics", "/v1/load", "/memory", "/v1/memory", "/stats", "/dashboard" }) |path| {
+    for ([_][]const u8{ "/metrics", "/v1/metrics", "/v1/load", "/memory", "/v1/memory", "/stats" }) |path| {
         try expectStatus(try h.ask(a, "GET", path, "read-secret", ""), 200);
         try expectStatus(try h.ask(a, "GET", path, "infer-secret", ""), 403);
     }

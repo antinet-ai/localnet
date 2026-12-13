@@ -1,4 +1,4 @@
-//! The dashboard's stats snapshot: live counts, memory, caches and prefill reuse as one JSON document.
+//! The /stats snapshot: live counts, memory, caches and prefill reuse as one JSON document.
 const std = @import("std");
 const api = @import("engine_api");
 const json = @import("json");

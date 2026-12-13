@@ -112,7 +112,7 @@ pub fn build(b: *std.Build) void {
     @import("zig/build/fitq.zig").steps(b, test_step);
     @import("zig/build/glm_ocr.zig").hostTests(b, test_step);
     @import("zig/build/dots_mocr.zig").hostTests(b, test_step);
-    server_build.webHostTests(b, test_step);
+    server_build.requestAccessHostTests(b, test_step);
     server_build.ollamaHostTests(b, test_step);
     server_build.launchHostTests(b, test_step);
     @import("zig/build/qwen4.zig").steps(b, test_step);
@@ -224,9 +224,6 @@ pub fn build(b: *std.Build) void {
     _ = server_build.addTo(b, voice_tool, target, optimize);
     const voice_exe = b.addExecutable(.{ .name = "drama3-voice", .root_module = voice_tool });
     b.step("drama3-voice", "Attested Drama voice files from reference WAVs, coded by drama3-generate --encode").dependOn(&b.addInstallArtifact(voice_exe, .{}).step);
-    // the dashboard page is text, so its test runs on every OS and Linux CI sees it (it ran only in the macOS suite)
-    const dashboard = b.createModule(.{ .root_source_file = b.path("zig/src/server/dashboard_test.zig"), .target = target, .optimize = optimize, .link_libc = true });
-    test_step.dependOn(&b.addRunArtifact(b.addTest(.{ .root_module = dashboard })).step);
     metalTargets(b, target, optimize, draft_ids, build_options, test_step);
     @import("zig/build/gemma4_backward.zig").tests(b, test_step);
     @import("zig/build/hy4_flash.zig").tests(b, test_step);

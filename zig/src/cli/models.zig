@@ -157,7 +157,7 @@ pub fn run(a: Allocator, io: std.Io, out: *std.Io.Writer, env: ?*const std.proce
     }
     try out.print("\nMemory is the weights and any drafter the engine keeps, plus a {d} GiB margin; context and caches take more.\n", .{sys.memory_policy.margin >> 30});
     try out.writeAll("Speed is one stream with drafts as shipped: measured on that chip, or estimated from another by memory bandwidth.\n");
-    try out.writeAll("Quality is the share of LocalNet Web's 228-item quality suite the checkpoint gets right (greedy, thinking off);\n" ++
+    try out.writeAll("Quality is the share of the 228-item quality suite the checkpoint gets right (greedy, thinking off);\n" ++
         "each score's receipt is in docs/receipts/quality-suite, and - is not rated yet.\n");
     try catalog.qualityNotice(out, catalog.quality_digest);
     if (!opts.all and shown < rows.len) try out.print("{d} more need more memory, two machines or the other backend: lnet models --all\n", .{rows.len - shown});
@@ -433,7 +433,7 @@ test "an M5 Max lists what fits largest first, measured and estimated speeds, an
     try std.testing.expect(has(text, "    memory  quality  speed, one stream\n"));
     try std.testing.expect(has(text, "19.3 GiB      84%  263 tok/s, measured on M5 Max")); // Lightning's receipt: 192 of 228
     try std.testing.expect(has(text, "GiB        -  speed not measured yet")); // an unrated, unmeasured checkpoint
-    try std.testing.expect(has(text, "Quality is the share of LocalNet Web's 228-item quality suite"));
+    try std.testing.expect(has(text, "Quality is the share of the 228-item quality suite"));
     try std.testing.expectEqual(catalog.qualityIsLegacy(catalog.quality_digest), contains(text, "Quality scores use legacy suite"));
     if (std.mem.eql(u8, catalog.quality_digest, "d21a62442423"))
         try std.testing.expect(has(text, "legacy suite d21a62442423 (MMLU: 32 tokens; long context: 48 tokens)"));
