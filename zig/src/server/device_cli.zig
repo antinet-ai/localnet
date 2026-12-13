@@ -80,6 +80,14 @@ pub fn summary(init: std.process.Init) []const u8 {
     return out.written();
 }
 
+/// "Apple M4 · 16 GB" from a quick read of this Mac; null when the chip or memory cannot be read.
+pub fn machineLine(init: std.process.Init) ?[]const u8 {
+    const a = init.arena.allocator();
+    const m = read.quick(a, init.io) catch return null;
+    if (m.cpu.len == 0 or m.ram == 0) return null;
+    return std.fmt.allocPrint(a, "{s} · {d} GB", .{ m.cpu, (m.ram + (1 << 29)) >> 30 }) catch null;
+}
+
 /// Why serve should stop before loading `model_type`: a current profile's certain facts only; null to go on as before.
 pub fn serveRefusal(a: Allocator, io: std.Io, env: ?*const std.process.Environ.Map, model_type: []const u8) ?[]const u8 {
     // LNET_DEVICE_CHECK=0 skips this check, for a profile that names the machine wrongly
