@@ -52,9 +52,9 @@ pub fn pack(a: Alloc, cache: Str) !Str {
 // Only the search order travels. Measurements, generated source and installation rights stay local.
 pub fn append(a: Alloc, data: Str, out: []fg.CacheEntry, local: usize) !usize {
     if (local > out.len or data.len > 256 << 10) return error.InvalidBundle;
-    const parsed = try std.json.parseFromSlice(Bundle, a, data, .{});
-    defer parsed.deinit();
-    const p = parsed.value;
+    var arena: std.heap.ArenaAllocator = .init(a);
+    defer arena.deinit();
+    const p = try @import("sys").json_typed.parse(Bundle, arena.allocator(), data, .refuse);
     if (p.schema != version or p.entries.len == 0 or p.entries.len > cap) return error.InvalidBundle;
     for (p.entries, 0..) |item, i| {
         if (!item.valid() or seen(Candidate, p.entries[0..i], item.key)) return error.InvalidCandidate;

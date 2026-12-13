@@ -14,6 +14,7 @@ pub const env = if (windows) @import("win_c.zig") else struct {
 pub const environment = @import("environment.zig");
 pub const tune_catalog = @import("tune_catalog.zig");
 pub const atomic_file = @import("atomic_file.zig");
+pub const json_typed = @import("json_typed.zig");
 pub const folder_lock = @import("folder_lock.zig");
 /// Original-span matching through arbitrarily nested percent encoding.
 pub const credential = @import("credential.zig");

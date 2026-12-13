@@ -174,6 +174,7 @@ test {
     _ = exl3_load;
     _ = @import("exl3_rect_test.zig");
     _ = checkpoint;
+    _ = @import("sys").json_typed;
     _ = @import("checkpoint_prefetch.zig");
     _ = @import("checkpoint_direct.zig");
     _ = @import("dfloat11.zig");
