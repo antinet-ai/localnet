@@ -340,6 +340,8 @@ pub const Metal = struct {
         if (position != cache.len) return error.InvalidLlamaPosition;
         const h = self.take(1);
         self.tokens.slice(u32, ring)[h % ring] = try self.draw(self.logits(cache), stream.sampling, position, mask);
+        // drained above and written here on the host: reading it must not wait on a step queued after it
+        self.landed = @max(self.landed, h + 1);
         return h;
     }
 
