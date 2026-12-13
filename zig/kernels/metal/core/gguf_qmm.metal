@@ -7,6 +7,15 @@ struct TfGgArgs { int K, N, R, LD; };
 
 inline float tf_gg_half(const device uchar* p) { return float(*(const device half*)p); }
 
+// 8 bf16 at p (16-byte aligned) as fp32.
+inline void tf_gg_x8(const device bfloat* p, thread float* f) {
+  const uint4 v = *(const device uint4*)p;
+  for (int e = 0; e < 4; e++) {
+    f[2 * e] = as_type<float>(v[e] << 16);
+    f[2 * e + 1] = as_type<float>(v[e] & 0xFFFF0000u);
+  }
+}
+
 // Q4_K's 6-bit scale and min of sub-block j.
 inline uchar2 tf_gg_sm(const device uchar* s, int j) {
   if (j < 4) return uchar2(s[j] & 63, s[j + 4] & 63);
@@ -17,18 +26,26 @@ inline uchar2 tf_gg_sm(const device uchar* s, int j) {
 // run16 writes weights [16 r, 16 r + 16) in element order.
 struct tf_gg_q4_0 {
   static constant constexpr int QK = 32, BYTES = 18, LPB = 2;
-  static inline float dot(const device uchar* b, int il, const device bfloat* x) {
-    const device uchar* q = b + 2 + il * 8;
-    const device bfloat* xa = x + il * 8;
-    const device bfloat* xb = x + 16 + il * 8;
-    float s = 0.0f, sx = 0.0f;
-    for (int j = 0; j < 8; j++) {
+  // lane il: bytes 8il..8il+7, low nibbles weights 8il + j, high 16 + 8il + j; xv[16] holds the 16 inputs' sum
+  static constant constexpr int LX = 17;
+  static inline void loadx(const device bfloat* x, int il, thread float* xv) {
+    tf_gg_x8(x + il * 8, xv);
+    tf_gg_x8(x + 16 + il * 8, xv + 8);
+    float t = 0.0f;
+    for (int j = 0; j < 16; j++) t += xv[j];
+    xv[16] = t;
+  }
+  static inline float dot(const device uchar* b, int il, thread const float* xv) {
+    const device ushort* q = (const device ushort*)(b + 2 + il * 8);
+    float s = 0.0f;
+    for (int j = 0; j < 4; j++) {
       const uint v = q[j];
-      const float a = float(xa[j]), c = float(xb[j]);
-      s = fma(float(v & 15u), a, fma(float(v >> 4), c, s));
-      sx += a + c;
+      s = fma(float(v & 15u), xv[2 * j], s);
+      s = fma(float((v >> 8) & 15u), xv[2 * j + 1], s);
+      s = fma(float((v >> 4) & 15u), xv[8 + 2 * j], s);
+      s = fma(float(v >> 12), xv[8 + 2 * j + 1], s);
     }
-    return tf_gg_half(b) * (s - 8.0f * sx);
+    return tf_gg_half(b) * (s - 8.0f * xv[16]);
   }
   static inline void run16(const device uchar* b, int r, thread float* o) {
     const float d = tf_gg_half(b);
@@ -40,12 +57,15 @@ struct tf_gg_q4_0 {
 };
 
 struct tf_gg_q8_0 {
-  static constant constexpr int QK = 32, BYTES = 34, LPB = 2;
-  static inline float dot(const device uchar* b, int il, const device bfloat* x) {
+  static constant constexpr int QK = 32, BYTES = 34, LPB = 2, LX = 16;
+  static inline void loadx(const device bfloat* x, int il, thread float* xv) {
+    tf_gg_x8(x + il * 16, xv);
+    tf_gg_x8(x + il * 16 + 8, xv + 8);
+  }
+  static inline float dot(const device uchar* b, int il, thread const float* xv) {
     const device char* q = (const device char*)(b + 2) + il * 16;
-    const device bfloat* xa = x + il * 16;
     float s = 0.0f;
-    for (int j = 0; j < 16; j++) s = fma(float(q[j]), float(xa[j]), s);
+    for (int j = 0; j < 16; j++) s = fma(float(q[j]), xv[j], s);
     return tf_gg_half(b) * s;
   }
   static inline void run16(const device uchar* b, int r, thread float* o) {
@@ -57,23 +77,34 @@ struct tf_gg_q8_0 {
 
 struct tf_gg_q4_k {
   static constant constexpr int QK = 256, BYTES = 144, LPB = 8;
-  static inline float dot(const device uchar* b, int il, const device bfloat* x) {
-    const int c = il / 2, part = il % 2;
+  // lane il: chunk c = il / 2, half p = il % 2: qs bytes 32c + 16p .. + 15, low nibbles weights 64c + 16p + j,
+  // high 64c + 32 + 16p + j; xv[32] and xv[33] hold the two runs' input sums
+  static constant constexpr int LX = 34;
+  static inline void loadx(const device bfloat* x, int il, thread float* xv) {
+    const device bfloat* y = x + (il / 2) * 64 + (il % 2) * 16;
+    tf_gg_x8(y, xv);
+    tf_gg_x8(y + 8, xv + 8);
+    tf_gg_x8(y + 32, xv + 16);
+    tf_gg_x8(y + 40, xv + 24);
+    float a = 0.0f, c = 0.0f;
+    for (int j = 0; j < 16; j++) { a += xv[j]; c += xv[16 + j]; }
+    xv[32] = a;
+    xv[33] = c;
+  }
+  static inline float dot(const device uchar* b, int il, thread const float* xv) {
+    const int c = il / 2;
     const uchar2 lo = tf_gg_sm(b + 4, 2 * c), hi = tf_gg_sm(b + 4, 2 * c + 1);
-    const device uchar* q = b + 16 + c * 32 + part * 16;
-    const device bfloat* xl = x + c * 64 + part * 16;
-    const device bfloat* xh = xl + 32;
-    float sl = 0.0f, sh = 0.0f, xsl = 0.0f, xsh = 0.0f;
-    for (int j = 0; j < 16; j++) {
-      const uint v = q[j];
-      const float a = float(xl[j]), h = float(xh[j]);
-      sl = fma(float(v & 15u), a, sl);
-      sh = fma(float(v >> 4), h, sh);
-      xsl += a;
-      xsh += h;
+    const uint4 q = *(const device uint4*)(b + 16 + c * 32 + (il % 2) * 16);
+    float sl = 0.0f, sh = 0.0f;
+    for (int e = 0; e < 4; e++) {
+      const uint v = q[e];
+      for (int t = 0; t < 4; t++) {
+        sl = fma(float((v >> (8 * t)) & 15u), xv[4 * e + t], sl);
+        sh = fma(float((v >> (8 * t + 4)) & 15u), xv[16 + 4 * e + t], sh);
+      }
     }
     const float d = tf_gg_half(b), dmin = tf_gg_half(b + 2);
-    return d * (float(lo.x) * sl + float(hi.x) * sh) - dmin * (float(lo.y) * xsl + float(hi.y) * xsh);
+    return d * (float(lo.x) * sl + float(hi.x) * sh) - dmin * (float(lo.y) * xv[32] + float(hi.y) * xv[33]);
   }
   static inline void run16(const device uchar* b, int r, thread float* o) {
     const int c = r / 4, hi = (r / 2) % 2, part = r % 2;
@@ -86,22 +117,27 @@ struct tf_gg_q4_k {
 
 struct tf_gg_q6_k {
   static constant constexpr int QK = 256, BYTES = 210, LPB = 8;
-  static inline float dot(const device uchar* b, int il, const device bfloat* x) {
+  // lane il: half n = il / 4, l = 8 (il % 4) .. + 7 of each of its four 32-weight groups
+  static constant constexpr int LX = 32;
+  static inline void loadx(const device bfloat* x, int il, thread float* xv) {
+    const device bfloat* y = x + (il / 4) * 128 + (il % 4) * 8;
+    for (int g = 0; g < 4; g++) tf_gg_x8(y + 32 * g, xv + 8 * g);
+  }
+  static inline float dot(const device uchar* b, int il, thread const float* xv) {
     const int n = il / 4, l0 = (il % 4) * 8, is = l0 / 16;
     const device uchar* ql = b + n * 64;
     const device uchar* qh = b + 128 + n * 32;
     const device char* sc = (const device char*)(b + 192) + n * 8;
-    const device bfloat* y = x + n * 128;
-    float s1 = 0.0f, s2 = 0.0f, s3 = 0.0f, s4 = 0.0f;
+    float t0 = 0.0f, t1 = 0.0f, t2 = 0.0f, t3 = 0.0f;
     for (int j = 0; j < 8; j++) {
       const int l = l0 + j;
       const uint a = ql[l], c = ql[l + 32], h = qh[l];
-      s1 = fma(float(int((a & 15u) | ((h & 3u) << 4)) - 32), float(y[l]), s1);
-      s2 = fma(float(int((c & 15u) | (((h >> 2) & 3u) << 4)) - 32), float(y[l + 32]), s2);
-      s3 = fma(float(int((a >> 4) | (((h >> 4) & 3u) << 4)) - 32), float(y[l + 64]), s3);
-      s4 = fma(float(int((c >> 4) | (((h >> 6) & 3u) << 4)) - 32), float(y[l + 96]), s4);
+      t0 = fma(float(int((a & 15u) | ((h & 3u) << 4)) - 32), xv[j], t0);
+      t1 = fma(float(int((c & 15u) | (((h >> 2) & 3u) << 4)) - 32), xv[8 + j], t1);
+      t2 = fma(float(int((a >> 4) | (((h >> 4) & 3u) << 4)) - 32), xv[16 + j], t2);
+      t3 = fma(float(int((c >> 4) | (((h >> 6) & 3u) << 4)) - 32), xv[24 + j], t3);
     }
-    return tf_gg_half(b + 208) * (float(sc[is]) * s1 + float(sc[is + 2]) * s2 + float(sc[is + 4]) * s3 + float(sc[is + 6]) * s4);
+    return tf_gg_half(b + 208) * (float(sc[is]) * t0 + float(sc[is + 2]) * t1 + float(sc[is + 4]) * t2 + float(sc[is + 6]) * t3);
   }
   static inline void run16(const device uchar* b, int r, thread float* o) {
     const int n = r / 8, g = (r / 2) % 4, part = r % 2;
@@ -129,18 +165,17 @@ template <typename B, int RR>
   const size_t rowbytes = size_t(nblk) * B::BYTES;
   const int row0 = (int(tg.x) * 2 + int(sgi)) * NR;
   const int x0 = int(tg.y) * RR;
+  if (row0 >= N) return; // a whole simdgroup past the last row
   const int il = int(lane) % B::LPB, bi = int(lane) / B::LPB;
   float acc[RR][NR];
   for (int r = 0; r < RR; r++)
     for (int n = 0; n < NR; n++) acc[r][n] = 0.0f;
   for (int blk = bi; blk < nblk; blk += PER) {
-    for (int n = 0; n < NR; n++) {
-      const int row = min(row0 + n, N - 1);
-      const device uchar* wb = W + size_t(row) * rowbytes + size_t(blk) * B::BYTES;
-      for (int r = 0; r < RR; r++) {
-        const int xr = min(x0 + r, R - 1);
-        acc[r][n] += B::dot(wb, il, X + size_t(xr) * K + size_t(blk) * B::QK);
-      }
+    const device uchar* wb = W + size_t(row0) * rowbytes + size_t(blk) * B::BYTES;
+    for (int r = 0; r < RR; r++) {
+      float xv[B::LX];
+      B::loadx(X + size_t(min(x0 + r, R - 1)) * K + size_t(blk) * B::QK, il, xv);
+      for (int n = 0; n < NR; n++) acc[r][n] += B::dot(wb + size_t(min(n, N - 1 - row0)) * rowbytes, il, xv);
     }
   }
   for (int r = 0; r < RR; r++) {

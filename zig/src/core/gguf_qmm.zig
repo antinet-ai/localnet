@@ -127,7 +127,7 @@ test "gguf qmm: rows, tiles and embedding rows match the CPU reference for every
     defer queue.deinit();
     var prng = std.Random.DefaultPrng.init(0x66_75_66);
     const rnd = prng.random();
-    const n = 72;
+    const n = 76;
     const k = 512;
     for (types) |ty| {
         const blk = ty.block().?;
