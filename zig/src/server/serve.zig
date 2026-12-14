@@ -215,7 +215,7 @@ pub fn run(gpa: Allocator, io: std.Io, args: cli.Args, s: Setup) u8 {
         .background_ids = backgrounds,
         .default_max_tokens = args.max_tokens,
         .clamp_max_tokens = args.clamp_max_tokens,
-        .enable_thinking = args.thinking,
+        .enable_thinking = args.thinking and templateThinks(s.text.templateSource()),
         .reasoning_effort = args.reasoning_effort,
         .thinking_budget = args.thinking_budget,
         .thinking_reserve = args.thinking_reserve,
@@ -575,4 +575,17 @@ pub fn namedBackgrounds(allocator: std.mem.Allocator, entries: []const []const u
         try out.append(allocator, id);
     }
     return out.toOwnedSlice(allocator);
+}
+
+/// Whether a chat template has a thinking mode at all: a think block, a thought channel or reasoning fields. A plain
+/// ChatML template (Tigin's) answers directly, and reading its reply as reasoning would only be undone afterwards.
+fn templateThinks(source: []const u8) bool {
+    for ([_][]const u8{ "think", "thought", "reason" }) |word| if (std.mem.indexOf(u8, source, word) != null) return true;
+    return false;
+}
+
+test "a plain ChatML template has no thinking mode; Qwen's and a thought channel do" {
+    try std.testing.expect(!templateThinks("{%- for message in messages -%}{{- bos_token + message['role'] + '\\n' + message['content'] + eos_token -}}{%- endfor -%}"));
+    try std.testing.expect(templateThinks("{%- if enable_thinking is defined and enable_thinking is false %}<think>\\n\\n</think>{%- endif %}"));
+    try std.testing.expect(templateThinks("<|channel>thought"));
 }
