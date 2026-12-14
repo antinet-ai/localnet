@@ -59,6 +59,15 @@ struct tf_gg_q4_0 {
     }
     return tf_gg_half(b) * (s - 8.0f * xv[16]);
   }
+  // weights fn + 8i and fn + 8i + 1 (i < 4) of the 32 from element e0 (here the whole block)
+  static inline void quad(const device uchar* b, int e0, int fn, thread float* w) {
+    const float d = tf_gg_half(b);
+    const uint lo = *(const device ushort*)(b + 2 + fn), hi = *(const device ushort*)(b + 2 + 8 + fn);
+    w[0] = d * (float(lo & 15u) - 8.0f); w[1] = d * (float((lo >> 8) & 15u) - 8.0f);
+    w[2] = d * (float(hi & 15u) - 8.0f); w[3] = d * (float((hi >> 8) & 15u) - 8.0f);
+    w[4] = d * (float((lo >> 4) & 15u) - 8.0f); w[5] = d * (float(lo >> 12) - 8.0f);
+    w[6] = d * (float((hi >> 4) & 15u) - 8.0f); w[7] = d * (float(hi >> 12) - 8.0f);
+  }
   static inline float2 pair(const device uchar* b, int e) {
     const float d = tf_gg_half(b);
     const int sh = 4 * (e / 16);
@@ -85,6 +94,11 @@ struct tf_gg_q8_0 {
     float s = 0.0f;
     for (int j = 0; j < 16; j++) s = fma(float(q[j]), xv[j], s);
     return tf_gg_half(b) * s;
+  }
+  static inline void quad(const device uchar* b, int e0, int fn, thread float* w) {
+    const float d = tf_gg_half(b);
+    const device char* q = (const device char*)(b + 2) + fn;
+    for (int i = 0; i < 4; i++) { w[2 * i] = d * float(q[8 * i]); w[2 * i + 1] = d * float(q[8 * i + 1]); }
   }
   static inline float2 pair(const device uchar* b, int e) {
     const float d = tf_gg_half(b);
@@ -138,6 +152,17 @@ struct tf_gg_q4_k {
     const float mn = float(ml & 0xFF) * xv[32] + float(ml >> 8) * xv[33] + float(mh & 0xFF) * xv[34] + float(mh >> 8) * xv[35];
     return d * sc - dmin * mn;
   }
+  static inline void quad(const device uchar* b, int e0, int fn, thread float* w) {
+    const int j = e0 / 32, c = j / 2, sh = 4 * (j % 2);
+    const uchar2 sm = tf_gg_sm(b + 4, j);
+    const float d = tf_gg_half(b) * float(sm.x), m = tf_gg_half(b + 2) * float(sm.y);
+    const device uchar* q = b + 16 + c * 32 + fn;
+    for (int i = 0; i < 4; i++) {
+      const uint v = *(const device ushort*)(q + 8 * i);
+      w[2 * i] = d * float((v >> sh) & 15u) - m;
+      w[2 * i + 1] = d * float((v >> (8 + sh)) & 15u) - m;
+    }
+  }
   static inline float2 pair(const device uchar* b, int e) {
     const int j = e / 32, c = e / 64, hi = j % 2, l = e % 32;
     const uchar2 sm = tf_gg_sm(b + 4, j);
@@ -178,6 +203,21 @@ struct tf_gg_q6_k {
       t3 = fma(float(int((c >> 4) | (((h >> 6) & 3u) << 4)) - 32), xv[24 + j], t3);
     }
     return tf_gg_half(b + 208) * (float(sc[is]) * t0 + float(sc[is + 2]) * t1 + float(sc[is + 4]) * t2 + float(sc[is + 6]) * t3);
+  }
+  static inline void quad(const device uchar* b, int e0, int fn, thread float* w) {
+    const int t = e0 / 32, n = t / 4, g = t % 4;
+    const device uchar* ql = b + n * 64 + (g & 1) * 32 + fn;
+    const device uchar* qh = b + 128 + n * 32 + fn;
+    const device char* sc = (const device char*)(b + 192) + n * 8 + 2 * g;
+    const float d = tf_gg_half(b + 208);
+    const float d0 = d * float(sc[0]), d1 = d * float(sc[1]);
+    const int sl = 4 * (g >> 1), shh = 2 * g;
+    for (int i = 0; i < 4; i++) {
+      const uint lv = *(const device ushort*)(ql + 8 * i), hv = *(const device ushort*)(qh + 8 * i);
+      const float dk = i < 2 ? d0 : d1;
+      w[2 * i] = dk * float(int(((lv >> sl) & 15u) | (((hv >> shh) & 3u) << 4)) - 32);
+      w[2 * i + 1] = dk * float(int(((lv >> (8 + sl)) & 15u) | (((hv >> (8 + shh)) & 3u) << 4)) - 32);
+    }
   }
   static inline float2 pair(const device uchar* b, int e) {
     const int n = e / 128, r = e % 128, g = r / 32, l = r % 32;
@@ -268,19 +308,23 @@ template <typename B, int NT, int RT>
   simdgroup_matrix<float, 8, 8> P[NT][RT];
   for (int t = 0; t < NT; t++)
     for (int r = 0; r < RT; r++) P[t][r] = simdgroup_matrix<float, 8, 8>(0.0f);
-  for (int k0 = sg * 8; k0 < K; k0 += 8 * SGS) {
-    const int blk = k0 / B::QK, e = k0 % B::QK;
-    simdgroup_matrix<half, 8, 8> bx[RT];
-    for (int r = 0; r < RT; r++) {
-      bx[r].thread_elements()[0] = half(float(xr[r][0][k0 + fm]));
-      bx[r].thread_elements()[1] = half(float(xr[r][1][k0 + fm]));
-    }
+  for (int k0 = sg * 32; k0 < K; k0 += 32 * SGS) {
+    const int blk = k0 / B::QK, e0 = k0 % B::QK;
+    simdgroup_matrix<float, 8, 8> bx[4][RT];
+    for (int i = 0; i < 4; i++)
+      for (int r = 0; r < RT; r++) {
+        bx[i][r].thread_elements()[0] = float(xr[r][0][k0 + 8 * i + fm]);
+        bx[i][r].thread_elements()[1] = float(xr[r][1][k0 + 8 * i + fm]);
+      }
     for (int t = 0; t < NT; t++) {
-      const float2 w = B::pair(wr[t] + size_t(blk) * B::BYTES, e + fn);
-      simdgroup_matrix<half, 8, 8> aw;
-      aw.thread_elements()[0] = half(w.x);
-      aw.thread_elements()[1] = half(w.y);
-      for (int r = 0; r < RT; r++) simdgroup_multiply_accumulate(P[t][r], aw, bx[r], P[t][r]);
+      float w[8];
+      B::quad(wr[t] + size_t(blk) * B::BYTES, e0, fn, w);
+      for (int i = 0; i < 4; i++) {
+        simdgroup_matrix<float, 8, 8> aw;
+        aw.thread_elements()[0] = w[2 * i];
+        aw.thread_elements()[1] = w[2 * i + 1];
+        for (int r = 0; r < RT; r++) simdgroup_multiply_accumulate(P[t][r], aw, bx[i][r], P[t][r]);
+      }
     }
   }
   threadgroup float red[16 * NT * RT * 64];

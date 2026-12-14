@@ -118,7 +118,7 @@ pub fn encodeParts(e: mtl.ComputeEncoder, p: *Pipelines, parts: []const Matrix, 
     if (rows > 1) {
         // windows: the weights decoded once for every row on 8 x 8 matrices; NT W tiles a simdgroup, RT X tiles
         const nt: u32 = window_nt;
-        const rt: u32 = if (rows <= 8) 1 else 2;
+        const rt: u32 = 1;
         const si = for (mw_shapes, 0..) |sh, i| {
             if (sh[0] == nt and sh[1] == rt) break i;
         } else unreachable;
