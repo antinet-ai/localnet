@@ -14,9 +14,10 @@ const sys = @import("sys");
 /// The host's wait for one command buffer: ten minutes, far past any healthy pass, then it fails by name.
 pub const wait_ms: u64 = 600_000;
 
+/// Milliseconds the Mac has been awake: a system sleep mid-command is not the GPU failing to signal.
 fn monotonicMs() u64 {
     var t: sys.c.timespec = undefined;
-    _ = sys.c.clock_gettime(sys.c.CLOCK.MONOTONIC, &t);
+    _ = sys.c.clock_gettime(sys.c.CLOCK.UPTIME_RAW, &t);
     return @as(u64, @intCast(t.sec)) * 1000 + @as(u64, @intCast(t.nsec)) / 1_000_000;
 }
 
