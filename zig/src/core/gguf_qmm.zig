@@ -46,6 +46,7 @@ pub const Pipelines = struct {
     part: ?mtl.Buffer = null,
     part_bytes: usize = 0,
     mvr_q4k: [2]?mtl.Pipeline = @splat(null),
+    mwk: [2][2]?mtl.Pipeline = @splat(@splat(null)),
 
     pub fn load(device: mtl.Device) !Pipelines {
         const pool = mtl.objc.Pool.push();
@@ -62,6 +63,7 @@ pub const Pipelines = struct {
         if (p.reduce) |y| y.deinit();
         if (p.part) |b| b.deinit();
         for (p.mvr_q4k) |x| if (x) |y| y.deinit();
+        for (p.mwk) |a| for (a) |x| if (x) |y| y.deinit();
         p.lib.deinit();
     }
 
@@ -134,7 +136,15 @@ pub fn encodeParts(e: mtl.ComputeEncoder, p: *Pipelines, parts: []const Matrix, 
         }
         return;
     }
-    if (rows == 2 and m.ty == .q4_k) {
+    if ((m.ty == .q4_k or m.ty == .q6_k) and rows > 1 and !(m.ty == .q4_k and rows == 2)) {
+        // windows of the k-quants: each lane's weights in one load, K reordered inside the tiles
+        const rt: u32 = if (rows <= 8) 1 else 2;
+        const ti: usize = if (m.ty == .q4_k) 0 else 1;
+        e.setPipeline(try p.build(&p.mwk[ti][rt - 1], "tf_gg_mwk_{t}_{d}_{d}", .{ m.ty, window_nt, rt }));
+        e.dispatchGroups(.{ .width = (m.n + 8 * window_nt - 1) / (8 * window_nt), .height = (rows + 8 * rt - 1) / (8 * rt) }, .{ .width = window_sgs * 32 });
+        return;
+    }
+    if (m.ty == .q4_k and rows == 2) {
         // a few rows of Q4_K: weights held in registers, each row streamed through them
         const rr: u32 = if (rows <= 2) 2 else 4;
         const ri: usize = if (rr == 2) 0 else 1;

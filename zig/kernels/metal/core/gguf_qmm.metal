@@ -347,6 +347,102 @@ template <typename B, int NT, int RT>
 }
 
 
+// Windows of a Q4_K or Q6_K matrix: as tf_gg_mw, with K inside each 8 x 8 tile reordered so a lane's weights are its
+// own 8 contiguous bytes (tile i's column c is byte 8 (c / 2) + 2 i + c % 2 of the 32-byte run), read in one load and
+// decoded four to a word; the input rows take the same order.
+template <typename B> struct tf_gg_wk;
+template <> struct tf_gg_wk<tf_gg_q4_k> {
+  // weights 32 j .. 32 j + 31 of block b, the lane's bytes 4 fn .. 4 fn + 7 of their run, in w[0..7]
+  static inline void run(const device uchar* b, int j, int fn, thread float* w) {
+    const uchar2 sm = tf_gg_sm(b + 4, j);
+    const float d = tf_gg_half(b) * float(sm.x), m = tf_gg_half(b + 2) * float(sm.y);
+    const uint2 q = *(const device uint2*)(b + 16 + 32 * (j / 2) + 4 * fn);
+    const uint sh = 4 * (j % 2);
+    const float4 lo = fma(float4(as_type<uchar4>((q.x >> sh) & 0x0F0F0F0Fu)), d, -m);
+    const float4 hi = fma(float4(as_type<uchar4>((q.y >> sh) & 0x0F0F0F0Fu)), d, -m);
+    for (int e = 0; e < 4; e++) { w[e] = lo[e]; w[4 + e] = hi[e]; }
+  }
+};
+template <> struct tf_gg_wk<tf_gg_q6_k> {
+  static inline void run(const device uchar* b, int j, int fn, thread float* w) {
+    const int n = j / 4, g = j % 4;
+    // 210-byte blocks are only 2-byte aligned
+    const ushort4 l4 = ushort4(*(const device packed_ushort4*)(b + n * 64 + (g & 1) * 32 + 4 * fn));
+    const ushort4 h4 = ushort4(*(const device packed_ushort4*)(b + 128 + n * 32 + 4 * fn));
+    const uint2 ql = uint2(uint(l4.x) | (uint(l4.y) << 16), uint(l4.z) | (uint(l4.w) << 16));
+    const uint2 qh = uint2(uint(h4.x) | (uint(h4.y) << 16), uint(h4.z) | (uint(h4.w) << 16));
+    const float d = tf_gg_half(b + 208) * float(((const device char*)(b + 192))[n * 8 + fn / 4 + 2 * g]);
+    const uint sl = 4 * (g >> 1), shh = 2 * g;
+    const uint v0 = ((ql.x >> sl) & 0x0F0F0F0Fu) | (((qh.x >> shh) & 0x03030303u) << 4);
+    const uint v1 = ((ql.y >> sl) & 0x0F0F0F0Fu) | (((qh.y >> shh) & 0x03030303u) << 4);
+    const float4 lo = fma(float4(as_type<uchar4>(v0)), d, -32.0f * d);
+    const float4 hi = fma(float4(as_type<uchar4>(v1)), d, -32.0f * d);
+    for (int e = 0; e < 4; e++) { w[e] = lo[e]; w[4 + e] = hi[e]; }
+  }
+};
+template <typename B, int NT, int RT>
+[[kernel]] void tf_gg_mwk(const device bfloat* X [[buffer(0)]], const device uchar* W [[buffer(1)]],
+                          constant TfGgArgs& a [[buffer(2)]], device bfloat* OUT [[buffer(3)]],
+                          uint sgi [[simdgroup_index_in_threadgroup]], uint sgs [[simdgroups_per_threadgroup]],
+                          uint lane [[thread_index_in_simdgroup]], uint2 tg [[threadgroup_position_in_grid]]) {
+  const int K = a.K, N = a.N, R = a.R, SGS = int(sgs), sg = int(sgi);
+  const size_t rowbytes = size_t(K / 256) * B::BYTES;
+  const int qid = int(lane) / 4;
+  const int fm = (qid & 4) + ((int(lane) / 2) % 4);
+  const int fn = (qid & 2) * 2 + (int(lane) % 2) * 2;
+  const int n0 = int(tg.x) * 8 * NT, x0 = int(tg.y) * 8 * RT;
+  const device uchar* wr[NT];
+  for (int t = 0; t < NT; t++) wr[t] = tf_gg_row(W, a, min(n0 + 8 * t + fm, N - 1), rowbytes);
+  const device bfloat* xr[RT][2];
+  for (int r = 0; r < RT; r++)
+    for (int h = 0; h < 2; h++) xr[r][h] = X + size_t(min(x0 + 8 * r + fn + h, R - 1)) * K + 8 * (fm >> 1) + (fm & 1);
+  simdgroup_matrix<float, 8, 8> P[NT][RT];
+  for (int t = 0; t < NT; t++)
+    for (int r = 0; r < RT; r++) P[t][r] = simdgroup_matrix<float, 8, 8>(0.0f);
+  for (int k0 = sg * 32; k0 < K; k0 += 32 * SGS) {
+    const int blk = k0 / 256, j = (k0 % 256) / 32;
+    float w[NT][8];
+    for (int t = 0; t < NT; t++) tf_gg_wk<B>::run(wr[t] + size_t(blk) * B::BYTES, j, fn, w[t]);
+    for (int i = 0; i < 4; i++) {
+      simdgroup_matrix<float, 8, 8> bx[RT];
+      for (int r = 0; r < RT; r++) {
+        bx[r].thread_elements()[0] = float(xr[r][0][k0 + 2 * i]);
+        bx[r].thread_elements()[1] = float(xr[r][1][k0 + 2 * i]);
+      }
+      for (int t = 0; t < NT; t++) {
+        simdgroup_matrix<float, 8, 8> aw;
+        aw.thread_elements()[0] = w[t][2 * i];
+        aw.thread_elements()[1] = w[t][2 * i + 1];
+        for (int r = 0; r < RT; r++) simdgroup_multiply_accumulate(P[t][r], aw, bx[r], P[t][r]);
+      }
+    }
+  }
+  threadgroup float red[8 * NT * RT * 64];
+  for (int t = 0; t < NT; t++)
+    for (int r = 0; r < RT; r++) {
+      threadgroup float* at = red + ((sg * NT + t) * RT + r) * 64;
+      at[2 * int(lane)] = P[t][r].thread_elements()[0];
+      at[2 * int(lane) + 1] = P[t][r].thread_elements()[1];
+    }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  if (sg != 0) return;
+  for (int t = 0; t < NT; t++)
+    for (int r = 0; r < RT; r++)
+      for (int h = 0; h < 2; h++) {
+        float v = 0.0f;
+        for (int q = 0; q < SGS; q++) v += red[((q * NT + t) * RT + r) * 64 + 2 * int(lane) + h];
+        const int wrow = n0 + 8 * t + fm, xrow = x0 + 8 * r + fn + h;
+        if (wrow < N && xrow < R) OUT[size_t(xrow) * a.LD + wrow] = bfloat(v);
+      }
+}
+#define TF_GG_MWK(T, NT, RT) template [[host_name("tf_gg_mwk_" #T "_" #NT "_" #RT)]] [[kernel]] void \
+  tf_gg_mwk<tf_gg_##T, NT, RT>(const device bfloat*, const device uchar*, constant TfGgArgs&, device bfloat*, uint, uint, \
+  uint, uint2);
+TF_GG_MWK(q4_k, 4, 1)
+TF_GG_MWK(q4_k, 4, 2)
+TF_GG_MWK(q6_k, 4, 1)
+TF_GG_MWK(q6_k, 4, 2)
+
 // One input row of a Q4_K matrix: 8 lanes a block on the two 16-byte runs (chunks iq and iq + 2, bytes 8ir..8ir+7)
 // of sub-blocks 2iq, 2iq + 1, 2iq + 4 and 2iq + 5; NR rows a simdgroup share the inputs held in registers. Nibbles are
 // masked in place (no shifts): the 16-bit word's products carry 1, 16, 256 or 4096, taken out with exact powers of two.
