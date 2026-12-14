@@ -7,8 +7,9 @@ using namespace metal;
 #endif
 
 // K inputs, N outputs, R input rows, OUT's row pitch LD. Up to three matrices of the same type and K side by side:
-// rows [0, N0) at W, [N0, N1) at W + O1 bytes, [N1, N) at W + O2 (one matrix: N0 = N1 = N).
-struct TfGgArgs { int K, N, R, LD, N0, N1; long O1, O2; };
+// rows [0, N0) at W, [N0, N1) at W + O1 bytes, [N1, N) at W + O2 (one matrix: N0 = N1 = N). KS > 1 splits K over
+// the grid's depth, each part's fp32 sums into a partials buffer that tf_gg_reduce adds up.
+struct TfGgArgs { int K, N, R, LD, N0, N1, KS, PAD; long O1, O2; };
 
 // W row r's bytes.
 inline const device uchar* tf_gg_row(const device uchar* W, constant TfGgArgs& a, int r, size_t rowbytes) {
@@ -422,8 +423,9 @@ template [[host_name("tf_gg_mv1_q4_k_4")]] [[kernel]] void tf_gg_mv1_q4_k<4>(con
 template <typename B, int M>
 [[kernel]] void tf_gg_mmb(const device bfloat* X [[buffer(0)]], const device uchar* W [[buffer(1)]],
                           constant TfGgArgs& a [[buffer(2)]], device bfloat* OUT [[buffer(3)]],
+                          device float* PART [[buffer(4)]],
                           uint tid [[thread_index_in_threadgroup]], uint sgi [[simdgroup_index_in_threadgroup]],
-                          uint2 tg [[threadgroup_position_in_grid]]) {
+                          uint3 tg [[threadgroup_position_in_grid]]) {
   // M input rows a threadgroup (32 or 64); each simdgroup owns 32 W rows by M / 2 input rows
   constexpr int MB = M / 8, SR = M / 16;
   threadgroup float shm[64 * M]; // the two tiles (2048 + 32 M halves) while K runs, then the M x 64 results
@@ -437,7 +439,9 @@ template <typename B, int M>
   const device uchar* wrow = tf_gg_row(W, a, min(n0 + wn, N - 1), rowbytes);
   simdgroup_matrix<float, 8, 8> mc[4 * SR];
   for (int i = 0; i < 4 * SR; i++) mc[i] = simdgroup_matrix<float, 8, 8>(0.0f);
-  for (int k0 = 0; k0 < K; k0 += 32) {
+  const int kc = ((K / 32 + a.KS - 1) / a.KS) * 32;
+  const int kbeg = int(tg.z) * kc, kend = min(K, kbeg + kc);
+  for (int k0 = kbeg; k0 < kend; k0 += 32) {
     float v[16];
     const int e = k0 + 16 * wk;
     B::run16(wrow + size_t(e / B::QK) * B::BYTES, (e % B::QK) / 16, v);
@@ -475,8 +479,19 @@ template <typename B, int M>
   threadgroup_barrier(mem_flags::mem_threadgroup);
   for (int idx = int(tid); idx < M * 64; idx += 128) {
     const int r = idx / 64, n = idx % 64;
-    if (m0 + r < R && n0 + n < N) OUT[size_t(m0 + r) * a.LD + n0 + n] = bfloat(shm[idx]);
+    if (m0 + r >= R || n0 + n >= N) continue;
+    if (a.KS == 1) OUT[size_t(m0 + r) * a.LD + n0 + n] = bfloat(shm[idx]);
+    else PART[(size_t(tg.z) * R + m0 + r) * N + n0 + n] = shm[idx];
   }
+}
+
+// The K parts' sums of a split prompt tile added up into the bf16 output.
+[[kernel]] void tf_gg_reduce(constant TfGgArgs& a [[buffer(2)]], device bfloat* OUT [[buffer(3)]],
+                             const device float* PART [[buffer(4)]], uint2 p [[thread_position_in_grid]]) {
+  if (int(p.x) >= a.N || int(p.y) >= a.R) return;
+  float v = 0.0f;
+  for (int z = 0; z < a.KS; z++) v += PART[(size_t(z) * a.R + p.y) * a.N + p.x];
+  OUT[size_t(p.y) * a.LD + p.x] = bfloat(v);
 }
 
 // 2 to 4 input rows of a Q4_K matrix: each lane keeps its two 16-byte runs and scales of NR W rows in registers for a
@@ -591,7 +606,7 @@ template <typename B>
 #define TF_GG_TYPE(T) TF_GG_MV(T, 1) TF_GG_MV(T, 2) TF_GG_MV(T, 4) TF_GG_MV(T, 8) \
   TF_GG_MW(T, 1, 1) TF_GG_MW(T, 2, 1) TF_GG_MW(T, 4, 1) TF_GG_MW(T, 1, 2) TF_GG_MW(T, 2, 2) TF_GG_MW(T, 4, 2) \
   template [[host_name("tf_gg_mmb_" #T "_64")]] [[kernel]] void tf_gg_mmb<tf_gg_##T, 64>(const device bfloat*, \
-    const device uchar*, constant TfGgArgs&, device bfloat*, uint, uint, uint2); \
+    const device uchar*, constant TfGgArgs&, device bfloat*, device float*, uint, uint, uint3); \
   template [[host_name("tf_gg_embed_" #T)]] [[kernel]] void tf_gg_embed<tf_gg_##T>(const device uint*, \
     const device uchar*, constant TfGgEmbedArgs&, device bfloat*, uint2);
 TF_GG_TYPE(q4_0)

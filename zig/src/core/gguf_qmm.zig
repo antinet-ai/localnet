@@ -10,6 +10,9 @@ const mw_shapes = [_][2]u32{ .{ 1, 1 }, .{ 2, 1 }, .{ 4, 1 }, .{ 1, 2 }, .{ 2, 2
 pub const row_limit = 32;
 /// Input rows a prompt tile takes.
 const prompt_m = 64;
+/// Prompt tiles a dispatch should give the GPU before K splits over threadgroups, and the most parts.
+const split_target = 512;
+const max_splits = 8;
 /// The window kernel's W tiles a simdgroup and simdgroups a threadgroup.
 const window_nt = 4;
 /// The row kernel's W rows a threadgroup (TF_GG_NR) and the simdgroups that split their blocks.
@@ -20,7 +23,7 @@ const q4k_sgs = 2;
 const row_sgs = 8;
 const window_sgs = 8;
 
-pub const Args = extern struct { k: i32, n: i32, r: i32, ld: i32, n0: i32, n1: i32, o1: i64 = 0, o2: i64 = 0 };
+pub const Args = extern struct { k: i32, n: i32, r: i32, ld: i32, n0: i32, n1: i32, ks: i32 = 1, pad: i32 = 0, o1: i64 = 0, o2: i64 = 0 };
 pub const EmbedArgs = extern struct { rows: u32, width: u32 };
 
 /// An [n, k] GGUF matrix: rows of k / QK blocks, back to back from `off`.
@@ -38,6 +41,10 @@ pub const Pipelines = struct {
     mw: [types.len][mw_shapes.len]?mtl.Pipeline = @splat(@splat(null)),
     embed: [types.len]?mtl.Pipeline = @splat(null),
     mv1_q4k: ?mtl.Pipeline = null,
+    reduce: ?mtl.Pipeline = null,
+    /// fp32 partial sums of split prompt tiles, grown on demand.
+    part: ?mtl.Buffer = null,
+    part_bytes: usize = 0,
     mvr_q4k: [2]?mtl.Pipeline = @splat(null),
 
     pub fn load(device: mtl.Device) !Pipelines {
@@ -52,6 +59,8 @@ pub const Pipelines = struct {
         for (p.mw) |a| for (a) |x| if (x) |y| y.deinit();
         for (p.embed) |x| if (x) |y| y.deinit();
         if (p.mv1_q4k) |y| y.deinit();
+        if (p.reduce) |y| y.deinit();
+        if (p.part) |b| b.deinit();
         for (p.mvr_q4k) |x| if (x) |y| y.deinit();
         p.lib.deinit();
     }
@@ -103,8 +112,26 @@ pub fn encodeParts(e: mtl.ComputeEncoder, p: *Pipelines, parts: []const Matrix, 
     e.setValue(args, 2);
     e.setBuffer(y, y_off, 3);
     if (rows > row_limit) {
+        // few tiles (a short prompt, a narrow matrix): K splits over the grid's depth so the GPU fills up
+        const tiles = ((m.n + 63) / 64) * ((rows + prompt_m - 1) / prompt_m);
+        const ks: usize = if (tiles >= split_target) 1 else @min(max_splits, (split_target + tiles - 1) / tiles, m.k / 128);
+        if (ks > 1) {
+            args.ks = @intCast(ks);
+            const need = ks * rows * m.n * 4;
+            if (need > p.part_bytes) {
+                if (p.part) |b| b.deinit();
+                p.part = try p.device.buffer(need, mtl.ResourceOptions.private);
+                p.part_bytes = need;
+            }
+            e.setValue(args, 2);
+            e.setBuffer(p.part.?, 0, 4);
+        } else e.setBuffer(y, y_off, 4);
         e.setPipeline(try p.build(&p.mm[t], "tf_gg_mmb_{t}_{d}", .{ m.ty, prompt_m }));
-        e.dispatchGroups(.{ .width = (m.n + 63) / 64, .height = (rows + prompt_m - 1) / prompt_m }, .{ .width = 128 });
+        e.dispatchGroups(.{ .width = (m.n + 63) / 64, .height = (rows + prompt_m - 1) / prompt_m, .depth = ks }, .{ .width = 128 });
+        if (ks > 1) {
+            e.setPipeline(try p.build(&p.reduce, "tf_gg_reduce", .{}));
+            e.dispatchThreads(.{ .width = m.n, .height = rows }, .{ .width = 64 });
+        }
         return;
     }
     if (rows == 2 and m.ty == .q4_k) {
