@@ -270,16 +270,16 @@ template <typename B, int NT, int RT>
     for (int r = 0; r < RT; r++) P[t][r] = simdgroup_matrix<float, 8, 8>(0.0f);
   for (int k0 = sg * 8; k0 < K; k0 += 8 * SGS) {
     const int blk = k0 / B::QK, e = k0 % B::QK;
-    simdgroup_matrix<float, 8, 8> bx[RT];
+    simdgroup_matrix<half, 8, 8> bx[RT];
     for (int r = 0; r < RT; r++) {
-      bx[r].thread_elements()[0] = float(xr[r][0][k0 + fm]);
-      bx[r].thread_elements()[1] = float(xr[r][1][k0 + fm]);
+      bx[r].thread_elements()[0] = half(float(xr[r][0][k0 + fm]));
+      bx[r].thread_elements()[1] = half(float(xr[r][1][k0 + fm]));
     }
     for (int t = 0; t < NT; t++) {
       const float2 w = B::pair(wr[t] + size_t(blk) * B::BYTES, e + fn);
-      simdgroup_matrix<float, 8, 8> aw;
-      aw.thread_elements()[0] = w.x;
-      aw.thread_elements()[1] = w.y;
+      simdgroup_matrix<half, 8, 8> aw;
+      aw.thread_elements()[0] = half(w.x);
+      aw.thread_elements()[1] = half(w.y);
       for (int r = 0; r < RT; r++) simdgroup_multiply_accumulate(P[t][r], aw, bx[r], P[t][r]);
     }
   }
@@ -435,6 +435,95 @@ template <typename B, int M>
     if (m0 + r < R && n0 + n < N) OUT[size_t(m0 + r) * a.LD + n0 + n] = bfloat(shm[idx]);
   }
 }
+
+// 2 to 4 input rows of a Q4_K matrix: each lane keeps its two 16-byte runs and scales of NR W rows in registers for a
+// block, then streams every input row through them (masked nibbles, power-of-two corrections): weights read once.
+template <int NR, int RR>
+[[kernel]] void tf_gg_mvr_q4_k(const device bfloat* X [[buffer(0)]], const device uchar* W [[buffer(1)]],
+                               constant TfGgArgs& a [[buffer(2)]], device bfloat* OUT [[buffer(3)]],
+                               uint sgi [[simdgroup_index_in_threadgroup]], uint sgs [[simdgroups_per_threadgroup]],
+                               uint lane [[thread_index_in_simdgroup]], uint2 tg [[threadgroup_position_in_grid]]) {
+  const int K = a.K, N = a.N, R = a.R;
+  const int nb = K / 256;
+  const size_t rowbytes = size_t(nb) * 144;
+  const int first = (int(tg.x) * int(sgs) + int(sgi)) * NR;
+  if (first >= N) return;
+  const int x0 = int(tg.y) * RR;
+  const int ix = int(lane) / 8, it = int(lane) % 8, iq = it / 4, ir = it % 4;
+  const device uchar* rows[NR];
+  for (int n = 0; n < NR; n++) rows[n] = tf_gg_row(W, a, min(first + n, N - 1), rowbytes);
+  const device bfloat* xs[RR];
+  for (int r = 0; r < RR; r++) xs[r] = X + size_t(min(x0 + r, R - 1)) * K + 64 * iq + 8 * ir;
+  float sumf[RR][NR];
+  for (int r = 0; r < RR; r++)
+    for (int n = 0; n < NR; n++) sumf[r][n] = 0.0f;
+  for (int ib = ix; ib < nb; ib += 4) {
+    ushort4 q1[NR], q2[NR];
+    float scl[NR][4], mnf[NR][4], dd[NR], dm[NR];
+    for (int n = 0; n < NR; n++) {
+      const device uchar* b = rows[n] + size_t(ib) * 144;
+      const device ushort* sc = (const device ushort*)(b + 4) + iq;
+      const uint s0 = sc[0], s2 = sc[2], s4 = sc[4];
+      const uint sl = s0 & 0x3F3Fu, ml = s2 & 0x3F3Fu;
+      const uint sh = (s4 & 0x0F0Fu) | ((s0 & 0xC0C0u) >> 2), mh = ((s4 >> 4) & 0x0F0Fu) | ((s2 & 0xC0C0u) >> 2);
+      scl[n][0] = float(sl & 0xFF);
+      scl[n][1] = float(sl >> 8) * (1.0f / 16.0f);
+      scl[n][2] = float(sh & 0xFF);
+      scl[n][3] = float(sh >> 8) * (1.0f / 16.0f);
+      mnf[n][0] = float(ml & 0xFF);
+      mnf[n][1] = float(ml >> 8);
+      mnf[n][2] = float(mh & 0xFF);
+      mnf[n][3] = float(mh >> 8);
+      const device ushort4* qp = (const device ushort4*)((const device ushort*)(b + 16) + 16 * iq + 4 * ir);
+      q1[n] = qp[0];
+      q2[n] = qp[8];
+      dd[n] = tf_gg_half(b);
+      dm[n] = tf_gg_half(b + 2);
+    }
+    for (int r = 0; r < RR; r++) {
+      const device bfloat* y4 = xs[r] + ib * 256;
+      float yl[16], yh[16];
+      tf_gg_x8(y4, yl);
+      tf_gg_x8(y4 + 32, yl + 8);
+      tf_gg_x8(y4 + 128, yh);
+      tf_gg_x8(y4 + 160, yh + 8);
+      float4 sumy = 0.0f;
+      for (int i = 0; i < 8; i++) {
+        sumy[0] += yl[i];
+        sumy[1] += yl[i + 8];
+        sumy[2] += yh[i];
+        sumy[3] += yh[i + 8];
+      }
+      for (int n = 0; n < NR; n++) {
+        float4 acc1 = 0.0f, acc2 = 0.0f;
+        for (int i = 0; i < 4; i++) {
+          const uint v1 = q1[n][i], v2 = q2[n][i];
+          acc1[0] = fma(yl[2 * i], float(v1 & 0x000Fu), acc1[0]);
+          acc1[1] = fma(yl[2 * i + 1], float(v1 & 0x0F00u), acc1[1]);
+          acc1[2] = fma(yl[2 * i + 8], float(v1 & 0x00F0u), acc1[2]);
+          acc1[3] = fma(yl[2 * i + 9], float(v1 & 0xF000u), acc1[3]);
+          acc2[0] = fma(yh[2 * i], float(v2 & 0x000Fu), acc2[0]);
+          acc2[1] = fma(yh[2 * i + 1], float(v2 & 0x0F00u), acc2[1]);
+          acc2[2] = fma(yh[2 * i + 8], float(v2 & 0x00F0u), acc2[2]);
+          acc2[3] = fma(yh[2 * i + 9], float(v2 & 0xF000u), acc2[3]);
+        }
+        const float sm = (acc1[0] + acc1[1] * (1.0f / 256.0f)) * scl[n][0] + (acc1[2] + acc1[3] * (1.0f / 256.0f)) * scl[n][1] +
+                         (acc2[0] + acc2[1] * (1.0f / 256.0f)) * scl[n][2] + (acc2[2] + acc2[3] * (1.0f / 256.0f)) * scl[n][3];
+        const float mn = sumy[0] * mnf[n][0] + sumy[1] * mnf[n][1] + sumy[2] * mnf[n][2] + sumy[3] * mnf[n][3];
+        sumf[r][n] += dd[n] * sm - dm[n] * mn;
+      }
+    }
+  }
+  for (int r = 0; r < RR; r++)
+    for (int n = 0; n < NR; n++) {
+      const float v = simd_sum(sumf[r][n]);
+      if (lane == 0 && x0 + r < R && first + n < N) OUT[size_t(x0 + r) * a.LD + first + n] = bfloat(v);
+    }
+}
+template [[host_name("tf_gg_mvr_q4_k_2_2")]] [[kernel]] void tf_gg_mvr_q4_k<2, 2>(const device bfloat*, const device uchar*,
+  constant TfGgArgs&, device bfloat*, uint, uint, uint, uint2);
+template [[host_name("tf_gg_mvr_q4_k_2_4")]] [[kernel]] void tf_gg_mvr_q4_k<2, 4>(const device bfloat*, const device uchar*,
+  constant TfGgArgs&, device bfloat*, uint, uint, uint, uint2);
 
 struct TfGgEmbedArgs { uint rows, width; };
 

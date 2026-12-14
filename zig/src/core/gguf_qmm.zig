@@ -38,6 +38,7 @@ pub const Pipelines = struct {
     mw: [types.len][mw_shapes.len]?mtl.Pipeline = @splat(@splat(null)),
     embed: [types.len]?mtl.Pipeline = @splat(null),
     mv1_q4k: ?mtl.Pipeline = null,
+    mvr_q4k: [2]?mtl.Pipeline = @splat(null),
 
     pub fn load(device: mtl.Device) !Pipelines {
         const pool = mtl.objc.Pool.push();
@@ -51,6 +52,7 @@ pub const Pipelines = struct {
         for (p.mw) |a| for (a) |x| if (x) |y| y.deinit();
         for (p.embed) |x| if (x) |y| y.deinit();
         if (p.mv1_q4k) |y| y.deinit();
+        for (p.mvr_q4k) |x| if (x) |y| y.deinit();
         p.lib.deinit();
     }
 
@@ -103,6 +105,14 @@ pub fn encodeParts(e: mtl.ComputeEncoder, p: *Pipelines, parts: []const Matrix, 
     if (rows > row_limit) {
         e.setPipeline(try p.build(&p.mm[t], "tf_gg_mmb_{t}_{d}", .{ m.ty, prompt_m }));
         e.dispatchGroups(.{ .width = (m.n + 63) / 64, .height = (rows + prompt_m - 1) / prompt_m }, .{ .width = 128 });
+        return;
+    }
+    if (rows > 1 and rows <= 4 and m.ty == .q4_k) {
+        // a few rows of Q4_K: weights held in registers, each row streamed through them
+        const rr: u32 = if (rows <= 2) 2 else 4;
+        const ri: usize = if (rr == 2) 0 else 1;
+        e.setPipeline(try p.build(&p.mvr_q4k[ri], "tf_gg_mvr_q4_k_2_{d}", .{rr}));
+        e.dispatchGroups(.{ .width = (m.n + 2 * q4k_sgs - 1) / (2 * q4k_sgs), .height = (rows + rr - 1) / rr }, .{ .width = q4k_sgs * 32 });
         return;
     }
     if (rows > 1) {
