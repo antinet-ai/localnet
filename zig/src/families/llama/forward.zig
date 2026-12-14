@@ -151,8 +151,16 @@ const Enc = struct {
     fn ggufFused(x: Enc, parts: []const wts.Dense, in: mtl.Buffer, out: mtl.Buffer, n_rows: usize, ldy: usize) bool {
         var ms: [3]gguf_qmm.Matrix = undefined;
         for (parts, 0..) |d, i| ms[i] = d.gguf orelse return false;
-        if (!gguf_qmm.fusable(ms[0..parts.len])) return false;
-        gguf_qmm.encodeParts(x.e, &@constCast(x.m).gguf_pipes.?, ms[0..parts.len], in, 0, n_rows, out, 0, ldy) catch unreachable;
+        // each run of neighbours that can share a dispatch takes one, at its first column (q and k, then a Q6_K v)
+        var at: usize = 0;
+        var col: usize = 0;
+        while (at < parts.len) {
+            var end = at + 1;
+            while (end < parts.len and gguf_qmm.fusable(ms[at .. end + 1])) end += 1;
+            gguf_qmm.encodeParts(x.e, &@constCast(x.m).gguf_pipes.?, ms[at..end], in, 0, n_rows, out, col * 2, ldy) catch unreachable;
+            for (ms[at..end]) |q| col += q.n;
+            at = end;
+        }
         return true;
     }
 
