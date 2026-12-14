@@ -310,24 +310,23 @@ template <typename B, int NT, int RT>
     for (int r = 0; r < RT; r++) P[t][r] = simdgroup_matrix<float, 8, 8>(0.0f);
   for (int k0 = sg * 32; k0 < K; k0 += 32 * SGS) {
     const int blk = k0 / B::QK, e0 = k0 % B::QK;
-    simdgroup_matrix<float, 8, 8> bx[4][RT];
-    for (int i = 0; i < 4; i++)
+    float w[NT][8];
+    for (int t = 0; t < NT; t++) B::quad(wr[t] + size_t(blk) * B::BYTES, e0, fn, w[t]);
+    for (int i = 0; i < 4; i++) {
+      simdgroup_matrix<float, 8, 8> bx[RT];
       for (int r = 0; r < RT; r++) {
-        bx[i][r].thread_elements()[0] = float(xr[r][0][k0 + 8 * i + fm]);
-        bx[i][r].thread_elements()[1] = float(xr[r][1][k0 + 8 * i + fm]);
+        bx[r].thread_elements()[0] = float(xr[r][0][k0 + 8 * i + fm]);
+        bx[r].thread_elements()[1] = float(xr[r][1][k0 + 8 * i + fm]);
       }
-    for (int t = 0; t < NT; t++) {
-      float w[8];
-      B::quad(wr[t] + size_t(blk) * B::BYTES, e0, fn, w);
-      for (int i = 0; i < 4; i++) {
+      for (int t = 0; t < NT; t++) {
         simdgroup_matrix<float, 8, 8> aw;
-        aw.thread_elements()[0] = w[2 * i];
-        aw.thread_elements()[1] = w[2 * i + 1];
-        for (int r = 0; r < RT; r++) simdgroup_multiply_accumulate(P[t][r], aw, bx[i][r], P[t][r]);
+        aw.thread_elements()[0] = w[t][2 * i];
+        aw.thread_elements()[1] = w[t][2 * i + 1];
+        for (int r = 0; r < RT; r++) simdgroup_multiply_accumulate(P[t][r], aw, bx[r], P[t][r]);
       }
     }
   }
-  threadgroup float red[16 * NT * RT * 64];
+  threadgroup float red[8 * NT * RT * 64]; // window_sgs simdgroups at most
   for (int t = 0; t < NT; t++)
     for (int r = 0; r < RT; r++) {
       threadgroup float* at = red + ((sg * NT + t) * RT + r) * 64;

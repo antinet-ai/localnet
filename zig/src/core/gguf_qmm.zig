@@ -7,7 +7,7 @@ pub const types = [_]Type{ .q4_0, .q8_0, .q4_k, .q6_k };
 const rr_values = [_]u32{ 1, 2, 4, 8 };
 const mw_shapes = [_][2]u32{ .{ 1, 1 }, .{ 2, 1 }, .{ 4, 1 }, .{ 1, 2 }, .{ 2, 2 }, .{ 4, 2 } };
 /// Input rows the row kernels take before the tiles do.
-pub const row_limit = 16;
+pub const row_limit = 32;
 /// Input rows a prompt tile takes.
 const prompt_m = 64;
 /// The window kernel's W tiles a simdgroup and simdgroups a threadgroup.
@@ -107,7 +107,7 @@ pub fn encodeParts(e: mtl.ComputeEncoder, p: *Pipelines, parts: []const Matrix, 
         e.dispatchGroups(.{ .width = (m.n + 63) / 64, .height = (rows + prompt_m - 1) / prompt_m }, .{ .width = 128 });
         return;
     }
-    if (rows > 1 and rows <= 4 and m.ty == .q4_k) {
+    if (rows == 2 and m.ty == .q4_k) {
         // a few rows of Q4_K: weights held in registers, each row streamed through them
         const rr: u32 = if (rows <= 2) 2 else 4;
         const ri: usize = if (rr == 2) 0 else 1;
@@ -117,8 +117,8 @@ pub fn encodeParts(e: mtl.ComputeEncoder, p: *Pipelines, parts: []const Matrix, 
     }
     if (rows > 1) {
         // windows: the weights decoded once for every row on 8 x 8 matrices; NT W tiles a simdgroup, RT X tiles
+        const rt: u32 = if (rows <= 8) 1 else 2;
         const nt: u32 = window_nt;
-        const rt: u32 = 1;
         const si = for (mw_shapes, 0..) |sh, i| {
             if (sh[0] == nt and sh[1] == rt) break i;
         } else unreachable;
