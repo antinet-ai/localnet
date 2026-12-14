@@ -243,64 +243,6 @@ template <typename B, int RR>
   }
 }
 
-// A prompt chunk: 64 W rows by 32 input rows a threadgroup of 4 simdgroups, K in steps of 32 through threadgroup half
-// tiles; each simdgroup owns a 32 x 16 corner of the 64 x 32 output in 8 x 8 matrices.
-template <typename B>
-[[kernel]] void tf_gg_mm(const device bfloat* X [[buffer(0)]], const device uchar* W [[buffer(1)]],
-                         constant TfGgArgs& a [[buffer(2)]], device bfloat* OUT [[buffer(3)]],
-                         uint tid [[thread_index_in_threadgroup]], uint sgi [[simdgroup_index_in_threadgroup]],
-                         uint2 tg [[threadgroup_position_in_grid]]) {
-  constexpr int BN = 64, BM = 32, BK = 32, PAD = 8;
-  threadgroup half sw[BN * (BK + PAD)];
-  threadgroup half sx[BM * (BK + PAD)];
-  threadgroup float so[4 * 32 * 16];
-  const int K = a.K, N = a.N, R = a.R;
-  const int nblk = K / B::QK;
-  const size_t rowbytes = size_t(nblk) * B::BYTES;
-  const int n0 = int(tg.x) * BN, m0 = int(tg.y) * BM;
-  const int wn = (int(sgi) % 2) * 32, wm = (int(sgi) / 2) * 16;
-  simdgroup_matrix<float, 8, 8> acc[2][4];
-  for (int i = 0; i < 2; i++)
-    for (int j = 0; j < 4; j++) acc[i][j] = simdgroup_matrix<float, 8, 8>(0.0f);
-  const int wrow = int(tid) / 2, wpart = int(tid) % 2;
-  const int xrow = int(tid) / 4, xcol = (int(tid) % 4) * 8;
-  for (int k0 = 0; k0 < K; k0 += BK) {
-    {
-      const int row = min(n0 + wrow, N - 1);
-      const int e = k0 + wpart * 16;
-      const device uchar* wb = tf_gg_row(W, a, row, rowbytes) + size_t(e / B::QK) * B::BYTES;
-      thread float v[16];
-      B::run16(wb, (e % B::QK) / 16, v);
-      for (int j = 0; j < 16; j++) sw[wrow * (BK + PAD) + wpart * 16 + j] = half(v[j]);
-    }
-    {
-      const int r = min(m0 + xrow, R - 1);
-      const device bfloat* xp = X + size_t(r) * K + k0 + xcol;
-      for (int j = 0; j < 8; j++) sx[xrow * (BK + PAD) + xcol + j] = half(float(xp[j]));
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    for (int kk = 0; kk < BK; kk += 8) {
-      simdgroup_matrix<half, 8, 8> xm[2], wm8[4];
-      for (int i = 0; i < 2; i++) simdgroup_load(xm[i], sx + (wm + 8 * i) * (BK + PAD) + kk, BK + PAD);
-      for (int j = 0; j < 4; j++) simdgroup_load(wm8[j], sw + (wn + 8 * j) * (BK + PAD) + kk, BK + PAD, ulong2(0, 0), true);
-      for (int i = 0; i < 2; i++)
-        for (int j = 0; j < 4; j++) simdgroup_multiply_accumulate(acc[i][j], xm[i], wm8[j], acc[i][j]);
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-  }
-  threadgroup float* mine = so + int(sgi) * 32 * 16;
-  for (int i = 0; i < 2; i++)
-    for (int j = 0; j < 4; j++) simdgroup_store(acc[i][j], mine + (8 * i) * 32 + 8 * j, 32);
-  simdgroup_barrier(mem_flags::mem_threadgroup);
-  const uint lane = tid % 32;
-  for (int idx = int(lane); idx < 16 * 32; idx += 32) {
-    const int i = idx / 32, j = idx % 32;
-    const int r = m0 + wm + i, n = n0 + wn + j;
-    if (r < R && n < N) OUT[size_t(r) * a.LD + n] = bfloat(mine[i * 32 + j]);
-  }
-}
-
-
 // Windows of 2 to 16 input rows: C^T = W X^T on 8 x 8 simdgroup matrices, each lane decoding only the two weights its
 // matrix element needs, so the weights are read and decoded once for all the rows. NT W tiles a simdgroup, RT X tiles;
 // the threadgroup's SGS simdgroups split K in 8-wide chunks and add their sums in threadgroup memory.
@@ -431,6 +373,69 @@ template [[host_name("tf_gg_mv1_q4_k_2")]] [[kernel]] void tf_gg_mv1_q4_k<2>(con
 template [[host_name("tf_gg_mv1_q4_k_4")]] [[kernel]] void tf_gg_mv1_q4_k<4>(const device bfloat*, const device uchar*,
   constant TfGgArgs&, device bfloat*, uint, uint, uint, uint2);
 
+// A prompt chunk on blocked tiles: 64 W rows by 32 input rows a threadgroup of 4 simdgroups, K in steps of 32. The
+// threadgroup tiles are stored as whole 8 x 8 blocks (W transposed, k by n; inputs n by k), so every matrix load is
+// 64 contiguous halves; each simdgroup owns 32 W rows by 16 input rows in eight 8 x 8 sums.
+template <typename B, int M>
+[[kernel]] void tf_gg_mmb(const device bfloat* X [[buffer(0)]], const device uchar* W [[buffer(1)]],
+                          constant TfGgArgs& a [[buffer(2)]], device bfloat* OUT [[buffer(3)]],
+                          uint tid [[thread_index_in_threadgroup]], uint sgi [[simdgroup_index_in_threadgroup]],
+                          uint2 tg [[threadgroup_position_in_grid]]) {
+  // M input rows a threadgroup (32 or 64); each simdgroup owns 32 W rows by M / 2 input rows
+  constexpr int MB = M / 8, SR = M / 16;
+  threadgroup float shm[64 * M]; // the two tiles (2048 + 32 M halves) while K runs, then the M x 64 results
+  threadgroup half* sa = (threadgroup half*)shm;
+  threadgroup half* sb = sa + 2048;
+  const int K = a.K, N = a.N, R = a.R;
+  const size_t rowbytes = size_t(K / B::QK) * B::BYTES;
+  const int n0 = int(tg.x) * 64, m0 = int(tg.y) * M;
+  const int sg = int(sgi);
+  const int wn = int(tid) / 2, wk = int(tid) % 2;
+  const device uchar* wrow = tf_gg_row(W, a, min(n0 + wn, N - 1), rowbytes);
+  simdgroup_matrix<float, 8, 8> mc[4 * SR];
+  for (int i = 0; i < 4 * SR; i++) mc[i] = simdgroup_matrix<float, 8, 8>(0.0f);
+  for (int k0 = 0; k0 < K; k0 += 32) {
+    float v[16];
+    const int e = k0 + 16 * wk;
+    B::run16(wrow + size_t(e / B::QK) * B::BYTES, (e % B::QK) / 16, v);
+    float xv[M / 32][8];
+    for (int h = 0; h < M / 32; h++) {
+      const int xr = int(tid) / 4 + 32 * h, xk = int(tid) % 4;
+      tf_gg_x8(X + size_t(min(m0 + xr, R - 1)) * K + k0 + 8 * xk, xv[h]);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (int i = 0; i < 16; i++) {
+      const int kb = 2 * wk + i / 8, rb = wn / 8;
+      sa[64 * (8 * kb + rb) + 8 * (i % 8) + (wn % 8)] = half(v[i]);
+    }
+    for (int h = 0; h < M / 32; h++) {
+      const int xr = int(tid) / 4 + 32 * h, xk = int(tid) % 4;
+      threadgroup half* d = sb + 64 * (MB * xk + xr / 8) + 8 * (xr % 8);
+      *(threadgroup half4*)d = half4(xv[h][0], xv[h][1], xv[h][2], xv[h][3]);
+      *(threadgroup half4*)(d + 4) = half4(xv[h][4], xv[h][5], xv[h][6], xv[h][7]);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const threadgroup half* la = sa + 4 * 64 * (sg % 2);
+    const threadgroup half* lb = sb + SR * 64 * (sg / 2);
+    for (int ik = 0; ik < 4; ik++) {
+      simdgroup_matrix<half, 8, 8> ma[4], mb[SR];
+      for (int i = 0; i < 4; i++) simdgroup_load(ma[i], la + 64 * i, 8);
+      for (int i = 0; i < SR; i++) simdgroup_load(mb[i], lb + 64 * i, 8);
+      for (int i = 0; i < 4 * SR; i++) simdgroup_multiply_accumulate(mc[i], mb[i / 4], ma[i % 4], mc[i]);
+      la += 8 * 64;
+      lb += MB * 64;
+    }
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  threadgroup float* c = shm + (8 * SR * (sg / 2)) * 64 + 32 * (sg % 2);
+  for (int i = 0; i < 4 * SR; i++) simdgroup_store(mc[i], c + 8 * (i % 4) + 8 * 64 * (i / 4), 64);
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  for (int idx = int(tid); idx < M * 64; idx += 128) {
+    const int r = idx / 64, n = idx % 64;
+    if (m0 + r < R && n0 + n < N) OUT[size_t(m0 + r) * a.LD + n0 + n] = bfloat(shm[idx]);
+  }
+}
+
 struct TfGgEmbedArgs { uint rows, width; };
 
 // The embedding rows of the token ids, 16 weights a thread, into the bf16 residual.
@@ -453,8 +458,8 @@ template <typename B>
   const device bfloat*, const device uchar*, constant TfGgArgs&, device bfloat*, uint, uint, uint, uint2);
 #define TF_GG_TYPE(T) TF_GG_MV(T, 1) TF_GG_MV(T, 2) TF_GG_MV(T, 4) TF_GG_MV(T, 8) \
   TF_GG_MW(T, 1, 1) TF_GG_MW(T, 2, 1) TF_GG_MW(T, 4, 1) TF_GG_MW(T, 1, 2) TF_GG_MW(T, 2, 2) TF_GG_MW(T, 4, 2) \
-  template [[host_name("tf_gg_mm_" #T)]] [[kernel]] void tf_gg_mm<tf_gg_##T>(const device bfloat*, const device uchar*, \
-    constant TfGgArgs&, device bfloat*, uint, uint, uint2); \
+  template [[host_name("tf_gg_mmb_" #T "_64")]] [[kernel]] void tf_gg_mmb<tf_gg_##T, 64>(const device bfloat*, \
+    const device uchar*, constant TfGgArgs&, device bfloat*, uint, uint, uint2); \
   template [[host_name("tf_gg_embed_" #T)]] [[kernel]] void tf_gg_embed<tf_gg_##T>(const device uint*, \
     const device uchar*, constant TfGgEmbedArgs&, device bfloat*, uint2);
 TF_GG_TYPE(q4_0)

@@ -8,6 +8,8 @@ const rr_values = [_]u32{ 1, 2, 4, 8 };
 const mw_shapes = [_][2]u32{ .{ 1, 1 }, .{ 2, 1 }, .{ 4, 1 }, .{ 1, 2 }, .{ 2, 2 }, .{ 4, 2 } };
 /// Input rows the row kernels take before the tiles do.
 pub const row_limit = 16;
+/// Input rows a prompt tile takes.
+const prompt_m = 64;
 /// The window kernel's W tiles a simdgroup and simdgroups a threadgroup.
 const window_nt = 4;
 /// The row kernel's W rows a threadgroup (TF_GG_NR) and the simdgroups that split their blocks.
@@ -99,8 +101,8 @@ pub fn encodeParts(e: mtl.ComputeEncoder, p: *Pipelines, parts: []const Matrix, 
     e.setValue(args, 2);
     e.setBuffer(y, y_off, 3);
     if (rows > row_limit) {
-        e.setPipeline(try p.build(&p.mm[t], "tf_gg_mm_{t}", .{m.ty}));
-        e.dispatchGroups(.{ .width = (m.n + 63) / 64, .height = (rows + 31) / 32 }, .{ .width = 128 });
+        e.setPipeline(try p.build(&p.mm[t], "tf_gg_mmb_{t}_{d}", .{ m.ty, prompt_m }));
+        e.dispatchGroups(.{ .width = (m.n + 63) / 64, .height = (rows + prompt_m - 1) / prompt_m }, .{ .width = 128 });
         return;
     }
     if (rows > 1) {
