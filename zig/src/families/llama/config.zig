@@ -72,7 +72,8 @@ pub const qualified = [_]Qualified{
     .{ .name = "Bilge-9B-Base-8bit", .role = .served, .weights = .mlx_q8_g64, .drafted = false, .hidden = 4096, .intermediate = 14336, .layers = 36, .heads = 32, .kv_heads = 8, .vocab = 144000, .theta = 1000000, .context = 40960, .eps = 1e-6 },
     // GGUF files as published, read in place (spec 0005): Bilge-9B Q4_0 and Trendyol-LLM-8B-T1 Q4_K_M
     .{ .name = "Bilge-9B-Base-GGUF", .role = .served, .weights = .gguf, .drafted = false, .hidden = 4096, .intermediate = 14336, .layers = 36, .heads = 32, .kv_heads = 8, .vocab = 144000, .theta = 1000000, .context = 40960, .eps = 1e-6 },
-    .{ .name = "Trendyol-LLM-8B-T1-GGUF", .role = .served, .weights = .gguf, .drafted = false, .hidden = 4096, .intermediate = 12288, .layers = 36, .heads = 32, .kv_heads = 8, .vocab = 151936, .theta = 1000000, .context = 40960, .eps = 1e-6 },
+    .{ .name = "Trendyol-LLM-8B-T1-GGUF", .role = .served, .weights = .gguf, .drafted = true, .hidden = 4096, .intermediate = 12288, .layers = 36, .heads = 32, .kv_heads = 8, .vocab = 151936, .theta = 1000000, .context = 40960, .eps = 1e-6 },
+    .{ .name = "Qwen3-0.6B-GGUF", .role = .drafter, .weights = .gguf, .drafted = false, .hidden = 1024, .intermediate = 3072, .layers = 28, .heads = 16, .kv_heads = 8, .vocab = 151936, .theta = 1000000, .context = 32768, .eps = 1e-6 },
     .{ .name = "Nanbeige4.1-3B", .role = .drafter, .weights = .bf16, .drafted = false, .hidden = 2560, .intermediate = 10496, .layers = 32, .heads = 20, .kv_heads = 4, .vocab = 166144, .theta = 70000000, .context = 262144 },
 };
 
