@@ -1,8 +1,18 @@
-//! The screen a bare `lnet` and `lnet help` show: the Antinet mark beside the name, this Mac and the first commands.
+//! The screen a bare `lnet` and `lnet help` show: the Antinet mark beside the name, this Mac and the first commands;
+//! `lnet chat` opens with the same layout around its model.
 const std = @import("std");
 const Writer = std.Io.Writer;
 
 pub const Colour = enum { none, ansi256, truecolor };
+
+/// Antinet blue as an escape: truecolor, else the nearest of 256.
+pub fn blue(colour: Colour) []const u8 {
+    return switch (colour) {
+        .none => "",
+        .truecolor => "\x1b[38;2;10;124;224m",
+        .ansi256 => "\x1b[38;5;32m",
+    };
+}
 
 pub const Facts = struct {
     version: []const u8,
@@ -45,16 +55,12 @@ const rule = "──────────────────────
 
 pub fn render(w: *Writer, facts: Facts, columns: usize, colour: Colour) !void {
     var about_buf: [160]u8 = undefined;
-    const about = if (facts.machine) |m|
-        try std.fmt.bufPrint(&about_buf, "v{s} · {s}", .{ facts.version, m })
-    else
-        try std.fmt.bufPrint(&about_buf, "v{s} · run lnet device to check this Mac", .{facts.version});
     const text = [_]Line{
         .{},
         .{ .text = "local net", .style = .title },
         .{ .text = "Run AI models on your Mac" },
         .{},
-        .{ .text = about, .style = .dim },
+        .{ .text = try aboutLine(&about_buf, facts), .style = .dim },
         .{ .text = rule, .style = .dim },
         .{ .text = "Get started", .style = .title },
         .{},
@@ -65,6 +71,52 @@ pub fn render(w: *Writer, facts: Facts, columns: usize, colour: Colour) !void {
         .{},
         help,
     };
+    try beside(w, &text, columns, colour);
+}
+
+const chat_commands = [_]Line{
+    .{ .text = "/help", .note = "every command" },
+    .{ .text = "/clear", .note = "start over" },
+    .{ .text = "/system <text>", .note = "set the system prompt" },
+    .{ .text = "/bye", .note = "end the chat (Ctrl-D)" },
+};
+
+/// The top of an `lnet chat` conversation: the start screen's layout with the model and the chat's commands.
+pub fn renderChat(w: *Writer, facts: Facts, model: []const u8, columns: usize, colour: Colour) !void {
+    var about_buf: [160]u8 = undefined;
+    const text = [_]Line{
+        .{},
+        .{ .text = "local net", .style = .title },
+        .{ .text = shortName(model) },
+        .{},
+        .{ .text = try aboutLine(&about_buf, facts), .style = .dim },
+        .{ .text = rule, .style = .dim },
+        .{ .text = "Commands", .style = .title },
+        .{},
+        chat_commands[0],
+        chat_commands[1],
+        chat_commands[2],
+        chat_commands[3],
+        .{},
+        .{ .text = "Ctrl-C", .note = "stop a reply" },
+    };
+    try beside(w, &text, columns, colour);
+}
+
+/// A served name without the 12-hex suffix a GGUF view adds ("Tigin-9B-Instruct-Q4_K_M-e14c2e2149b4").
+pub fn shortName(name: []const u8) []const u8 {
+    if (name.len < 14 or name[name.len - 13] != '-') return name;
+    for (name[name.len - 12 ..]) |c| if (!std.ascii.isHex(c) or std.ascii.isUpper(c)) return name;
+    return name[0 .. name.len - 13];
+}
+
+fn aboutLine(buf: []u8, facts: Facts) ![]const u8 {
+    if (facts.machine) |m| return std.fmt.bufPrint(buf, "v{s} · {s}", .{ facts.version, m });
+    return std.fmt.bufPrint(buf, "v{s} · run lnet device to check this Mac", .{facts.version});
+}
+
+/// `text` as a column beside the mark, or alone below min_columns.
+fn beside(w: *Writer, text: []const Line, columns: usize, colour: Colour) !void {
     const with_mark = columns >= min_columns;
     try w.writeAll("\n");
     for (text, 0..) |line, i| {
@@ -97,7 +149,7 @@ fn paint(w: *Writer, colour: Colour, style: Style, text: []const u8) !void {
             .plain => "",
             .title => "\x1b[1m",
             .dim => "\x1b[2m",
-            .blue => if (colour == .truecolor) "\x1b[38;2;10;124;224m" else "\x1b[38;5;32m",
+            .blue => blue(colour),
         },
     };
     try w.writeAll(start);
@@ -177,4 +229,22 @@ test "start screen: no colour for a pipe, NO_COLOR or a dumb terminal" {
     try env.put("TERM", "xterm-256color");
     try env.put("NO_COLOR", "1");
     try t.expectEqual(Colour.none, colourFor(true, &env));
+}
+
+test "chat header: the model without its view suffix beside the mark, every chat command; narrow drops the mark" {
+    var out: std.Io.Writer.Allocating = .init(t.allocator);
+    defer out.deinit();
+    try renderChat(&out.writer, m4, "Tigin-9B-Instruct-Q4_K_M-e14c2e2149b4", 100, .none);
+    const s = out.written();
+    try t.expect(std.mem.indexOf(u8, s, "\x1b") == null);
+    try t.expect(std.mem.indexOf(u8, s, mark[1] ++ "    Tigin-9B-Instruct-Q4_K_M\n") != null);
+    for (chat_commands) |c| try t.expect(std.mem.indexOf(u8, s, c.text) != null and std.mem.indexOf(u8, s, c.note) != null);
+    var narrow: std.Io.Writer.Allocating = .init(t.allocator);
+    defer narrow.deinit();
+    try renderChat(&narrow.writer, m4, "m", 50, .truecolor);
+    try t.expect(std.mem.indexOf(u8, narrow.written(), mark[0]) == null);
+    try t.expect(std.mem.indexOf(u8, narrow.written(), "\x1b[1mlocal net\x1b[0m") != null);
+    try t.expectEqualStrings("Bilge-9B", shortName("Bilge-9B"));
+    try t.expectEqualStrings("Qwen3-0.6B", shortName("Qwen3-0.6B-c43bd019da7c"));
+    try t.expectEqualStrings("Model-ABCDEF123456", shortName("Model-ABCDEF123456"));
 }

@@ -12,6 +12,8 @@ const sse = @import("benchmark_sse.zig");
 const stop = @import("benchmark_stop.zig");
 const environment = @import("sys").environment;
 const credential = @import("sys").credential;
+const screen = @import("start_screen.zig");
+const Spinner = @import("chat_cli_spinner.zig").Spinner;
 const Allocator = std.mem.Allocator;
 const Sig = stop.Sig;
 
@@ -41,7 +43,11 @@ pub const Context = struct {
     terminal: bool,
     self_exe: ?[]const u8 = null,
     signals: bool = false,
+    /// A conversation on a colour terminal: the designed header, prompt and live lines (spec 0006).
+    screen: ?Screen = null,
 };
+
+pub const Screen = struct { facts: screen.Facts, columns: usize, colour: screen.Colour };
 
 pub fn main(init: std.process.Init, argv: []const []const u8) !u8 {
     const io = init.io;
@@ -53,7 +59,7 @@ pub fn main(init: std.process.Init, argv: []const []const u8) !u8 {
     var in = std.Io.File.stdin().readerStreaming(io, &in_buf);
     defer out.interface.flush() catch {};
     defer err.interface.flush() catch {};
-    const ctx: Context = .{
+    var ctx: Context = .{
         .a = init.arena.allocator(),
         .io = io,
         .environ = init.environ_map,
@@ -64,6 +70,14 @@ pub fn main(init: std.process.Init, argv: []const []const u8) !u8 {
         .terminal = std.Io.File.stdout().isTty(io) catch false,
         .signals = true,
     };
+    if (ctx.interactive and ctx.terminal) {
+        const colour = screen.colourFor(true, init.environ_map);
+        if (colour != .none) ctx.screen = .{
+            .facts = .{ .version = @import("build_options").version, .machine = @import("device_cli.zig").machineLine(init) },
+            .columns = screen.columnsOf() orelse screen.min_columns,
+            .colour = colour,
+        };
+    }
     return command(&ctx, argv);
 }
 
@@ -155,8 +169,15 @@ fn served(ctx: *const Context, args: args_mod.Args, message: ?[]const u8) !u8 {
     const plan = try child.plan(setup, args.model.?, args.serve, args.startup_timeout, &problem) orelse return fail(ctx, problem);
     const credentials = try turn.Credentials.init(ctx.a, try callerCredentials(ctx.a, ctx.environ, plan.key));
     setup.secrets = credentials.forms;
-    try say(ctx.err, "Loading {s}; Ctrl-C cancels.", .{args.model.?});
-    var own = try child.start(setup, plan, &tail, &problem) orelse {
+    var loading: Spinner = .{ .io = ctx.io, .out = ctx.err, .label = "", .paint = "" };
+    if (ctx.screen) |sc| {
+        loading.label = try std.fmt.allocPrint(ctx.a, "Loading {s}", .{screen.shortName(modelName(args.model.?))});
+        loading.paint = screen.blue(sc.colour);
+        loading.start();
+    } else try say(ctx.err, "Loading {s}; Ctrl-C cancels.", .{args.model.?});
+    const started = child.start(setup, plan, &tail, &problem);
+    loading.finish();
+    var own = (try started) orelse {
         if (problem.len == 0) return stop.exitCode(stop.requested() orelse .INT);
         const code = try fail(ctx, (try credentials.safe(ctx.a, problem)) orelse credential.withheld);
         try lastLines(ctx, tail);
@@ -169,6 +190,12 @@ fn served(ctx: *const Context, args: args_mod.Args, message: ?[]const u8) !u8 {
         return if (code == 0) failed else code;
     }
     return code;
+}
+
+/// The name a model argument shows while it loads: a path's last part without ".gguf".
+fn modelName(arg: []const u8) []const u8 {
+    const base = std.fs.path.basename(arg);
+    return if (std.mem.endsWith(u8, base, ".gguf")) base[0 .. base.len - ".gguf".len] else base;
 }
 
 /// An exited child's last log lines after its failure, as the benchmark prints them.
@@ -252,7 +279,7 @@ fn session(ctx: *const Context, args: args_mod.Args, target: Target, message: ?[
         .url = url,
         .target = target,
         .settings = .{ .model = model, .temperature = args.temperature, .max_tokens = args.max_tokens, .no_thinking = args.no_thinking },
-        .show = .{ .thinking = args.show_thinking, .terminal = ctx.terminal },
+        .show = .{ .thinking = args.show_thinking, .terminal = ctx.terminal, .working = if (ctx.screen) |sc| screen.blue(sc.colour) else null },
         .history = .{ .a = ctx.a },
     };
     if (args.system) |text| try s.history.setSystem(text);
@@ -274,9 +301,13 @@ fn session(ctx: *const Context, args: args_mod.Args, target: Target, message: ?[
 /// The conversation: a prompt, a line, then a command or a turn, until /bye, end of input or a stop signal.
 fn converse(s: *Session) !u8 {
     const ctx = s.ctx;
-    try ctx.out.print(banner, .{s.settings.model});
+    if (ctx.screen) |sc| {
+        try screen.renderChat(ctx.out, sc.facts, s.settings.model, sc.columns, sc.colour);
+    } else try ctx.out.print(banner, .{s.settings.model});
+    var prompt_buf: [48]u8 = undefined;
+    const marker = if (ctx.screen) |sc| try std.fmt.bufPrint(&prompt_buf, "{s}\x1b[1m›\x1b[0m ", .{screen.blue(sc.colour)}) else "> ";
     while (true) {
-        try ctx.out.writeAll("> ");
+        try ctx.out.writeAll(marker);
         try ctx.out.flush();
         var arena: std.heap.ArenaAllocator = .init(std.heap.smp_allocator);
         defer arena.deinit();

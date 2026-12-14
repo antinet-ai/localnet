@@ -6,6 +6,7 @@ const stream = @import("benchmark_stream.zig");
 const sse = @import("benchmark_sse.zig");
 const reply = @import("chat_cli_reply.zig");
 const History = @import("chat_cli_history.zig").History;
+const Spinner = @import("chat_cli_spinner.zig").Spinner;
 const Allocator = std.mem.Allocator;
 
 pub const user_agent = "LocalNet-chat/1";
@@ -15,8 +16,9 @@ const read_buffer = 64 << 10;
 /// What every request of a chat sends besides its messages.
 pub const Settings = struct { model: []const u8, temperature: ?f64 = null, max_tokens: ?i64 = null, no_thinking: bool = false };
 
-/// How a reply is shown: reasoning dimmed or hidden, and on a terminal its styles and only printable text.
-pub const Show = struct { thinking: bool = false, terminal: bool = false };
+/// How a reply is shown: reasoning dimmed or hidden, and on a terminal its styles and only printable text; with
+/// `working` (the spinner's escape), a live "Working" line until the first word.
+pub const Show = struct { thinking: bool = false, terminal: bool = false, working: ?[]const u8 = null };
 
 /// Every configured secret in its decoded and raw-header forms, shared by all response boundaries.
 pub const Credentials = struct {
@@ -129,6 +131,12 @@ fn runInternal(a: Allocator, io: std.Io, url: []const u8, key: ?[]const u8, cred
     client.connection_pool.free_size = 0;
     defer client.deinit();
     var printer: Printer = .{ .io = io, .out = out, .show = show };
+    var spinner: Spinner = .{ .io = io, .out = out, .label = "Working", .paint = show.working orelse "" };
+    if (show.working != null) {
+        spinner.start();
+        printer.spin = &spinner;
+    }
+    defer spinner.finish();
     var r: reply.Reply = .{ .a = a, .sink = printer.sink(), .secrets = credentials.forms };
     var auth_buf: [300]u8 = undefined;
     const bearer = if (key) |k| (if (legacy_key) stream.legacyHeader(&auth_buf, k) else stream.rawHeader(&auth_buf, k)) orelse return .{ .failed = .{
@@ -137,6 +145,7 @@ fn runInternal(a: Allocator, io: std.Io, url: []const u8, key: ?[]const u8, cred
     var x: Exchange = .{ .a = a, .io = io, .client = &client, .uri = try std.Uri.parse(url), .bearer = bearer, .credentials = credentials, .body = request, .reply = &r, .complete_refusal = complete_refusal };
     const ended = stream.bounded(io, if (complete_refusal) stream.deadlineAfter(io, refusal_timeout_s) else null, Exchange.run, &x);
     try r.end();
+    spinner.finish();
     printer.end();
     switch (ended) {
         .stopped => return .{ .stopped = r.content.items },
@@ -269,6 +278,8 @@ const Printer = struct {
     answered: bool = false,
     /// The last byte written was not a newline.
     open_line: bool = false,
+    /// The "Working" line, erased before the first piece.
+    spin: ?*Spinner = null,
 
     fn sink(p: *Printer) reply.Sink {
         return .{ .ctx = p, .piece = piece };
@@ -279,6 +290,7 @@ const Printer = struct {
         // a stop waits for this write, so a stopped reply never leaves a style or a character half written
         const old = p.io.swapCancelProtection(.blocked);
         defer _ = p.io.swapCancelProtection(old);
+        if (p.spin) |sp| sp.stop();
         try p.write(kind, text);
         try p.out.flush();
     }
