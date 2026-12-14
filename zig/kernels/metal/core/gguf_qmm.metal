@@ -703,6 +703,8 @@ template <typename B>
   TF_GG_MW(T, 1, 1) TF_GG_MW(T, 2, 1) TF_GG_MW(T, 4, 1) TF_GG_MW(T, 1, 2) TF_GG_MW(T, 2, 2) TF_GG_MW(T, 4, 2) \
   template [[host_name("tf_gg_mmb_" #T "_64")]] [[kernel]] void tf_gg_mmb<tf_gg_##T, 64>(const device bfloat*, \
     const device uchar*, constant TfGgArgs&, device bfloat*, device float*, uint, uint, uint3); \
+  template [[host_name("tf_gg_mmb_" #T "_32")]] [[kernel]] void tf_gg_mmb<tf_gg_##T, 32>(const device bfloat*, \
+    const device uchar*, constant TfGgArgs&, device bfloat*, device float*, uint, uint, uint3); \
   template [[host_name("tf_gg_embed_" #T)]] [[kernel]] void tf_gg_embed<tf_gg_##T>(const device uint*, \
     const device uchar*, constant TfGgEmbedArgs&, device bfloat*, uint2);
 TF_GG_TYPE(q4_0)

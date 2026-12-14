@@ -1,4 +1,4 @@
-//! GGUF projections on Metal, the blocks read where the file put them: row kernels up to 16 input rows, tiles beyond.
+//! GGUF projections on Metal, the blocks read where the file put them: row and window kernels up to 16 input rows, tiles beyond.
 const std = @import("std");
 const mtl = @import("metal");
 const sources = @import("kernel_sources");
@@ -6,10 +6,12 @@ pub const Type = @import("gguf_tensor.zig").Kind;
 pub const types = [_]Type{ .q4_0, .q8_0, .q4_k, .q6_k };
 const rr_values = [_]u32{ 1, 2, 4, 8 };
 const mw_shapes = [_][2]u32{ .{ 1, 1 }, .{ 2, 1 }, .{ 4, 1 }, .{ 1, 2 }, .{ 2, 2 }, .{ 4, 2 } };
-/// Input rows the row kernels take before the tiles do.
-pub const row_limit = 32;
+/// Input rows the row and window kernels take before the tiles do.
+pub const row_limit = 16;
 /// Input rows a prompt tile takes.
 const prompt_m = 64;
+/// Input rows the windows take when a prompt chunk's rest is split off its tiles.
+const window_rows = 32;
 /// Prompt tiles a dispatch should give the GPU before K splits over threadgroups, and the most parts.
 const split_target = 512;
 const max_splits = 8;
@@ -37,7 +39,7 @@ pub const Pipelines = struct {
     device: mtl.Device,
     lib: mtl.Library,
     mv: [types.len][rr_values.len]?mtl.Pipeline = @splat(@splat(null)),
-    mm: [types.len]?mtl.Pipeline = @splat(null),
+    mm: [types.len][2]?mtl.Pipeline = @splat(@splat(null)),
     mw: [types.len][mw_shapes.len]?mtl.Pipeline = @splat(@splat(null)),
     embed: [types.len]?mtl.Pipeline = @splat(null),
     mv1_q4k: ?mtl.Pipeline = null,
@@ -56,7 +58,7 @@ pub const Pipelines = struct {
 
     pub fn deinit(p: *Pipelines) void {
         for (p.mv) |a| for (a) |x| if (x) |y| y.deinit();
-        for (p.mm) |x| if (x) |y| y.deinit();
+        for (p.mm) |a| for (a) |x| if (x) |y| y.deinit();
         for (p.mw) |a| for (a) |x| if (x) |y| y.deinit();
         for (p.embed) |x| if (x) |y| y.deinit();
         if (p.mv1_q4k) |y| y.deinit();
@@ -113,29 +115,19 @@ pub fn encodeParts(e: mtl.ComputeEncoder, p: *Pipelines, parts: []const Matrix, 
     e.setBuffer(m.buf, m.off, 1);
     e.setValue(args, 2);
     e.setBuffer(y, y_off, 3);
-    if (rows > row_limit) {
-        // few tiles (a short prompt, a narrow matrix): K splits over the grid's depth so the GPU fills up
-        const tiles = ((m.n + 63) / 64) * ((rows + prompt_m - 1) / prompt_m);
-        const ks: usize = if (tiles >= split_target) 1 else @min(max_splits, (split_target + tiles - 1) / tiles, m.k / 128);
-        if (ks > 1) {
-            args.ks = @intCast(ks);
-            const need = ks * rows * m.n * 4;
-            if (need > p.part_bytes) {
-                if (p.part) |b| b.deinit();
-                p.part = try p.device.buffer(need, mtl.ResourceOptions.private);
-                p.part_bytes = need;
-            }
-            e.setValue(args, 2);
-            e.setBuffer(p.part.?, 0, 4);
-        } else e.setBuffer(y, y_off, 4);
-        e.setPipeline(try p.build(&p.mm[t], "tf_gg_mmb_{t}_{d}", .{ m.ty, prompt_m }));
-        e.dispatchGroups(.{ .width = (m.n + 63) / 64, .height = (rows + prompt_m - 1) / prompt_m, .depth = ks }, .{ .width = 128 });
-        if (ks > 1) {
-            e.setPipeline(try p.build(&p.reduce, "tf_gg_reduce", .{}));
-            e.dispatchThreads(.{ .width = m.n, .height = rows }, .{ .width = 64 });
-        }
+    if (rows > window_rows) {
+        // whole 64-row tiles; a rest of up to 48 rows takes a 32-row tile and the windows instead of a padded 64
+        const rest = rows % prompt_m;
+        if (rest == 0 or rest > 48) return tiles(e, p, t, m, args, rows, prompt_m);
+        const full = rows - rest;
+        if (full > 0) try tiles(e, p, t, m, args, full, prompt_m);
+        const half = if (rest > window_rows) @min(rest, 32) else 0;
+        if (half > 0) try encodeParts(e, p, parts, x, x_off + full * m.k * 2, half, y, y_off + full * ld * 2, ld);
+        const tail = rest - half;
+        if (tail > 0) try encodeParts(e, p, parts, x, x_off + (full + half) * m.k * 2, tail, y, y_off + (full + half) * ld * 2, ld);
         return;
     }
+    if (rows > row_limit) return tiles(e, p, t, m, args, rows, 32);
     if ((m.ty == .q4_k or m.ty == .q6_k) and rows > 1 and !(m.ty == .q4_k and rows == 2)) {
         // windows of the k-quants: each lane's weights in one load, K reordered inside the tiles
         const rt: u32 = if (rows <= 8) 1 else 2;
@@ -173,6 +165,31 @@ pub fn encodeParts(e: mtl.ComputeEncoder, p: *Pipelines, parts: []const Matrix, 
     const ri = std.mem.indexOfScalar(u32, &rr_values, rr).?;
     e.setPipeline(try p.build(&p.mv[t][ri], "tf_gg_mv_{t}_{d}", .{ m.ty, rr }));
     e.dispatchGroups(.{ .width = (m.n + row_nr - 1) / row_nr, .height = (rows + rr - 1) / rr }, .{ .width = row_sgs * 32 });
+}
+
+/// Prompt tiles of `mt` input rows over all of `rows`, K split over the grid's depth when the tiles are few.
+fn tiles(e: mtl.ComputeEncoder, p: *Pipelines, t: usize, m: Matrix, base: Args, rows: usize, comptime mt: usize) !void {
+    var args = base;
+    args.r = @intCast(rows);
+    const tile_count = ((m.n + 63) / 64) * ((rows + mt - 1) / mt);
+    const ks: usize = if (tile_count >= split_target) 1 else @min(max_splits, (split_target + tile_count - 1) / tile_count, m.k / 128);
+    args.ks = @intCast(ks);
+    e.setValue(args, 2);
+    if (ks > 1) {
+        const need = ks * rows * m.n * 4;
+        if (need > p.part_bytes) {
+            if (p.part) |b| b.deinit();
+            p.part = try p.device.buffer(need, mtl.ResourceOptions.private);
+            p.part_bytes = need;
+        }
+        e.setBuffer(p.part.?, 0, 4);
+    }
+    e.setPipeline(try p.build(&p.mm[t][if (mt == 64) 0 else 1], "tf_gg_mmb_{t}_{d}", .{ m.ty, mt }));
+    e.dispatchGroups(.{ .width = (m.n + 63) / 64, .height = (rows + mt - 1) / mt, .depth = ks }, .{ .width = 128 });
+    if (ks > 1) {
+        e.setPipeline(try p.build(&p.reduce, "tf_gg_reduce", .{}));
+        e.dispatchThreads(.{ .width = m.n, .height = rows }, .{ .width = 64 });
+    }
 }
 
 /// The embedding rows of `rows` token ids at `ids` into the bf16 rows of `out`, m's k wide.
