@@ -1,4 +1,5 @@
-//! The `models` command: the documented chat checkpoints that fit this machine with a rough speed, and those on disk.
+//! The `models` command: the library's models by short name and which are downloaded; with --all, the documented
+//! checkpoints that fit this machine with a rough speed, and those on disk.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const hub = @import("hub.zig");
@@ -131,6 +132,7 @@ pub fn estimate(e: *const Entry, mc: *const Machine) ?Estimate {
 
 /// Lists the catalog against this machine (or `given`) and the cache's checkpoints; returns the process exit code.
 pub fn run(a: Allocator, io: std.Io, out: *std.Io.Writer, env: ?*const std.process.Environ.Map, override: ?[]const u8, opts: Options, given: ?Machine) !u8 {
+    if (!opts.all and !opts.json) return libraryList(a, io, out, env, override);
     const root = try hub.cacheDir(a, env, override);
     const listed = try cached(a, io, root);
     const mc = given orelse machine.detect(a, io);
@@ -594,5 +596,48 @@ test "start CLI: a fake registry picks the largest pullable fit and refuses a ma
 fn has(text: []const u8, needle: []const u8) bool {
     if (std.mem.indexOf(u8, text, needle) != null) return true;
     std.debug.print("missing \"{s}\" in:\n{s}\n", .{ needle, text });
+    return false;
+}
+
+/// The library: each model's name, size and what it is, whether its file is downloaded, and the three commands.
+fn libraryList(a: Allocator, io: std.Io, out: *std.Io.Writer, env: ?*const std.process.Environ.Map, override: ?[]const u8) !u8 {
+    const root = try hub.cacheDir(a, env, override);
+    try out.writeAll("\n  NAME     SIZE     MODEL\n");
+    for (&sys.model_library.models) |*m| {
+        const here = try downloaded(a, io, root, m);
+        try out.print("  {s}", .{m.name});
+        try out.splatByteAll(' ', 9 -| m.name.len);
+        try out.print("{d:.1} GB   {s}", .{ @as(f64, @floatFromInt(m.bytes)) / 1e9, m.about });
+        try out.writeAll(if (here) "   (downloaded)\n" else "\n");
+    }
+    try out.writeAll(
+        \\
+        \\  lnet pull <name>    download a model
+        \\  lnet chat <name>    chat with it in the terminal
+        \\  lnet serve <name>   serve it as an OpenAI-compatible API
+        \\
+        \\  lnet models --all lists every checkpoint lnet knows.
+        \\
+        \\
+    );
+    return 0;
+}
+
+/// Whether a snapshot of `m`'s repository in the cache holds its GGUF file.
+fn downloaded(a: Allocator, io: std.Io, root: []const u8, m: *const sys.model_library.Model) !bool {
+    const snapshots = try std.fs.path.join(a, &.{ root, try hub.repoDirName(a, m.repo), "snapshots" });
+    var dir = std.Io.Dir.cwd().openDir(io, snapshots, .{ .iterate = true }) catch return false;
+    defer dir.close(io);
+    var it = dir.iterate();
+    while (try it.next(io)) |snap| {
+        if (snap.kind != .directory) continue;
+        var files = dir.openDir(io, snap.name, .{ .iterate = true }) catch continue;
+        defer files.close(io);
+        var fit = files.iterate();
+        while (try fit.next(io)) |f| if (sys.model_library.quantMatches(f.name, m.quant)) {
+            const st = files.statFile(io, f.name, .{}) catch continue;
+            if (st.size == m.bytes) return true;
+        };
+    }
     return false;
 }

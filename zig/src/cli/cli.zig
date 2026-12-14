@@ -25,7 +25,7 @@ const usage =
     \\       lnet start [--yes] [--check] [--startup-timeout SECONDS]
     \\       lnet info MODEL [--context N] [--parallel N|auto]
     \\       lnet rm REPO[@REVISION] [--yes] [--dry-run]
-    \\       lnet pull REPO[@REVISION]
+    \\       lnet pull MODEL           a name from lnet models, owner/name[@REVISION] or owner/name:QUANT
     \\       lnet pull REPO[@REVISION] --exlr8 PROFILE --node R/N --dir DIR
     \\       lnet pull REPO[@REVISION] --tfq TIER|GIB [--node R/N] --dir DIR
     \\                (tiers: ultra|pro|balanced|compact|micro, grades: 15..50 step 5, or RAM: 512g; --tfq5 alias)

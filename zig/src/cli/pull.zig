@@ -12,6 +12,7 @@ const downloadRetrying = single.downloadRetrying;
 const linkIntoSnapshot = single.linkIntoSnapshot;
 const revisionOk = hub.revisionOk;
 const credential = @import("sys").credential;
+const library = @import("sys").model_library;
 const route = @import("pull_route.zig");
 const registry = @import("core").pipeline_registry;
 
@@ -59,17 +60,27 @@ pub fn runForConversion(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: 
 }
 
 pub fn runWith(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.Io.Writer, env: ?*const std.process.Environ.Map, override: ?[]const u8, spec: []const u8, sizes: Sizes) !u8 {
-    var progress: Progress = .{ .writer = out };
+    // on a terminal the bar redraws in place
+    var progress: Progress = .{ .writer = out, .tty = std.Io.File.stdout().isTty(io) catch false };
     defer progress.finish();
     return runWithProgress(a, io, out, err_out, env, override, spec, sizes, &progress);
 }
 
-fn runWithProgress(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.Io.Writer, env: ?*const std.process.Environ.Map, override: ?[]const u8, spec: []const u8, sizes: Sizes, progress: *Progress) !u8 {
-    const at = std.mem.indexOfScalar(u8, spec, '@');
-    const repo = if (at) |i| spec[0..i] else spec;
-    const revision = if (at) |i| spec[i + 1 ..] else "main";
-    if (!hub.isRepoIdLike(repo)) {
-        try err_out.print("{s} is not a Hugging Face repo id (owner/name)\n", .{spec});
+fn runWithProgress(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.Io.Writer, env: ?*const std.process.Environ.Map, override: ?[]const u8, given: []const u8, sizes: Sizes, progress: *Progress) !u8 {
+    // a library name ("tigin") is owner/repo:QUANT; :QUANT pulls that one GGUF file
+    const named = library.find(given);
+    const spec = if (named) |m| try library.spec(a, m) else given;
+    const slash = std.mem.indexOfScalar(u8, spec, '/');
+    const colon = std.mem.lastIndexOfScalar(u8, spec, ':');
+    const quant: ?[]const u8 = if (colon != null and slash != null and colon.? > slash.?) spec[colon.? + 1 ..] else null;
+    const plain = if (quant != null) spec[0..colon.?] else spec;
+    const at = std.mem.indexOfScalar(u8, plain, '@');
+    const repo = if (at) |i| plain[0..i] else plain;
+    const revision = if (at) |i| plain[i + 1 ..] else "main";
+    if (!hub.isRepoIdLike(repo) or (quant != null and quant.?.len == 0)) {
+        if (std.mem.indexOfScalar(u8, given, '/') == null) {
+            try err_out.print("{s} is not a model lnet knows: lnet models lists them, or give a Hugging Face repo (owner/name, or owner/name:QUANT for one GGUF file)\n", .{given});
+        } else try err_out.print("{s} is not a Hugging Face repo id (owner/name, or owner/name:QUANT for one GGUF file)\n", .{given});
         return 2;
     }
     const auth = try Auth.init(a, io, env, err_out) orelse return 1;
@@ -122,6 +133,8 @@ fn runWithProgress(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.
             return 1;
         },
     };
+
+    if (quant) |q| return pullGguf(a, io, out, err_out, auth, &client, root, source, repo, revision, sha, entries, q, if (named) |m| m.name else given, sizes, progress);
 
     // The family check runs on model_index.json for a Diffusers pipeline, else config.json, before any weight moves.
     var config: ?Entry = null;
@@ -200,6 +213,57 @@ fn runWithProgress(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.
     if (!fetched) return 1;
     try publishRefs(a, io, refs_dir, revision, sha);
     try out.print("stored {s}@{s} at {s}\n", .{ repo, sha, snapshot_dir });
+    return 0;
+}
+
+/// One GGUF file of `repo`: the one whose name ends in `quant`, verified like any pulled file; the GGUF itself
+/// carries the configuration and tokenizer lnet reads, so no config.json is asked for.
+fn pullGguf(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.Io.Writer, auth: Auth, client: *std.http.Client, root: []const u8, source: []const u8, repo: []const u8, revision: []const u8, sha: []const u8, entries: []const Entry, quant: []const u8, shown: []const u8, sizes: Sizes, progress: *Progress) !u8 {
+    var picked: ?Entry = null;
+    var found: usize = 0;
+    var names: std.ArrayList(u8) = .empty;
+    for (entries) |e| {
+        if (!std.ascii.endsWithIgnoreCase(e.path, ".gguf") or std.mem.indexOfScalar(u8, e.path, '/') != null) continue;
+        try names.print(a, "\n  {s}", .{e.path});
+        if (library.quantMatches(e.path, quant)) {
+            found += 1;
+            picked = e;
+        }
+    }
+    if (found != 1) {
+        if (names.items.len == 0) {
+            try err_out.print("{s} has no GGUF file\n", .{repo});
+        } else try err_out.print("{s} has {d} GGUF files ending in {s}; pick one of:{s}\n", .{ repo, found, quant, names.items });
+        return 1;
+    }
+    const e = picked.?;
+    if (e.sha256 == null) {
+        try err_out.print("{s}: {s} has no SHA-256 on the hub to check it against; refusing\n", .{ repo, e.path });
+        return 1;
+    }
+    const repo_dir = try std.fs.path.join(a, &.{ root, try hub.repoDirName(a, repo) });
+    const blobs_dir = try std.fs.path.join(a, &.{ repo_dir, "blobs" });
+    const snapshot_dir = try std.fs.path.join(a, &.{ repo_dir, "snapshots", sha });
+    const refs_dir = try std.fs.path.join(a, &.{ repo_dir, "refs" });
+    try revokeRefs(a, io, refs_dir, revision, sha);
+    for ([_][]const u8{ blobs_dir, snapshot_dir, refs_dir }) |d| if (!try cacheFolder(a, io, err_out, auth, d, source)) return 1;
+    const blob_name = try blobName(a, e);
+    const blob_path = try std.fs.path.join(a, &.{ blobs_dir, blob_name });
+    if (single.cachedMatches(io, blob_path, e) catch false) {
+        try linkIntoSnapshot(a, io, snapshot_dir, e.path, blob_name);
+    } else {
+        std.Io.Dir.cwd().deleteFile(io, blob_path) catch {};
+        try out.print("pulling {s}\n", .{shown});
+        const url = try std.fmt.allocPrint(a, "{s}/{s}/resolve/{s}/{s}", .{ auth.endpoint, repo, sha, e.path });
+        const big = [_]Big{.{ .entry = e, .blob = blob_name, .file = .{ .url = url, .path = try std.fmt.allocPrint(a, "{s}.ranges", .{blob_path}), .size = e.size } }};
+        const fetched = fetchBig(a, io, client, auth, out, err_out, blobs_dir, snapshot_dir, &big, sizes.piece, progress) catch |err| switch (err) {
+            error.HubDenied => return auth.refuse(err_out, repo),
+            else => return err,
+        };
+        if (!fetched) return 1;
+    }
+    try publishRefs(a, io, refs_dir, revision, sha);
+    try out.print("{s} is ready: lnet chat {s}\n", .{ shown, shown });
     return 0;
 }
 

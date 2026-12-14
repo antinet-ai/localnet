@@ -32,6 +32,7 @@ pub const experimental = @import("experimental.zig");
 pub const process_resident = @import("process_resident.zig");
 pub const memory_policy = @import("memory_policy.zig");
 pub const machine = @import("machine.zig");
+pub const model_library = @import("model_library.zig");
 pub const working_set = @import("working_set.zig");
 pub const optional_libraries = @import("optional_libraries.zig");
 

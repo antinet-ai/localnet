@@ -51,7 +51,7 @@ pub fn folder(a: Allocator, io: std.Io, home: []const u8, path: []const u8, prob
 /// naming the choices when there is not exactly one.
 pub fn pick(a: Allocator, io: std.Io, snapshot: []const u8, repo: []const u8, quant: []const u8, problem: *[]const u8) !?[]const u8 {
     var d = std.Io.Dir.cwd().openDir(io, snapshot, .{ .iterate = true }) catch {
-        problem.* = try std.fmt.allocPrint(a, "{s} is not in the cache: run lnet pull {s}:{s}", .{ repo, repo, quant });
+        problem.* = try std.fmt.allocPrint(a, "{s} is not downloaded yet: run lnet pull {s}", .{ repo, repo });
         return null;
     };
     defer d.close(io);
@@ -62,15 +62,14 @@ pub fn pick(a: Allocator, io: std.Io, snapshot: []const u8, repo: []const u8, qu
     while (try it.next(io)) |e| {
         if (!isGguf(e.name)) continue;
         try names.print(a, " {s}", .{e.name});
-        const stem = e.name[0 .. e.name.len - 5];
-        if (stem.len > quant.len and std.ascii.eqlIgnoreCase(stem[stem.len - quant.len ..], quant) and (stem[stem.len - quant.len - 1] == '.' or stem[stem.len - quant.len - 1] == '-' or stem[stem.len - quant.len - 1] == '_')) {
+        if (@import("sys").model_library.quantMatches(e.name, quant)) {
             matches += 1;
             found = try std.fs.path.join(a, &.{ snapshot, e.name });
         }
     }
     if (matches == 1) return found;
     problem.* = if (names.items.len == 0)
-        try std.fmt.allocPrint(a, "{s} has no GGUF file in the cache: run lnet pull {s}:{s}", .{ repo, repo, quant })
+        try std.fmt.allocPrint(a, "{s} is not downloaded yet: run lnet pull {s}", .{ repo, repo })
     else
         try std.fmt.allocPrint(a, "{s} has {d} GGUF files ending in {s}; it has:{s}", .{ repo, matches, quant, names.items });
     return null;

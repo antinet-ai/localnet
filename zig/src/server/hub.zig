@@ -1,5 +1,6 @@
 //! A model argument as a checkpoint directory: a path, or a Hugging Face repo id already in the local cache.
 const std = @import("std");
+const library = @import("sys").model_library;
 const Allocator = std.mem.Allocator;
 
 /// ``owner/name`` with Hugging Face's allowed characters.
@@ -79,10 +80,13 @@ fn snapshotOf(a: Allocator, io: std.Io, environ: ?*const std.process.Environ.Map
 }
 
 /// The checkpoint directory for ``model``, or null with ``problem`` set (no downloads: the cache must hold it).
-pub fn resolve(a: Allocator, io: std.Io, environ: ?*const std.process.Environ.Map, model: []const u8, problem: *[]const u8) !?[]const u8 {
+pub fn resolve(a: Allocator, io: std.Io, environ: ?*const std.process.Environ.Map, given: []const u8, problem: *[]const u8) !?[]const u8 {
     const home = if (environ) |e| e.get("HOME") orelse e.get("USERPROFILE") orelse "" else ""; // Windows sets USERPROFILE
-    const expanded = if (std.mem.startsWith(u8, model, "~/")) try std.fs.path.join(a, &.{ home, model[2..] }) else model;
+    const expanded = if (std.mem.startsWith(u8, given, "~/")) try std.fs.path.join(a, &.{ home, given[2..] }) else given;
     if (isDir(io, expanded)) return expanded;
+    // a library name ("tigin") is its repository's one GGUF file
+    const named = library.find(given);
+    const model = if (named) |m| try library.spec(a, m) else given;
     const ggufs = @import("gguf_view.zig");
     if (ggufs.isGguf(expanded)) return ggufs.folder(a, io, home, expanded, problem);
     // owner/name:QUANT picks one GGUF file of a cached repo
@@ -90,11 +94,12 @@ pub fn resolve(a: Allocator, io: std.Io, environ: ?*const std.process.Environ.Ma
         const base = model[0..colon];
         const quant = model[colon + 1 ..];
         var why: []const u8 = "";
+        const pull_as = if (named) |m| m.name else model;
         const snapshot = try snapshotOf(a, io, environ, home, base, &why) orelse {
-            problem.* = try std.fmt.allocPrint(a, "{s} is not in the Hugging Face cache: run lnet pull {s}", .{ base, model });
+            problem.* = try std.fmt.allocPrint(a, "{s} is not downloaded yet: run lnet pull {s}", .{ pull_as, pull_as });
             return null;
         };
-        const file = try ggufs.pick(a, io, snapshot, base, quant, problem) orelse return null;
+        const file = try ggufs.pick(a, io, snapshot, pull_as, quant, problem) orelse return null;
         return ggufs.folder(a, io, home, file, problem);
     };
     const at = std.mem.indexOfScalar(u8, model, '@');
@@ -152,6 +157,7 @@ pub fn resolve(a: Allocator, io: std.Io, environ: ?*const std.process.Environ.Ma
 /// The name a server answers to: --name, else the repo's or directory's last part.
 pub fn servedName(name: []const u8, model: []const u8, dir: []const u8) []const u8 {
     if (name.len > 0) return name;
+    if (library.find(model)) |m| return m.name;
     // A model that resolved as itself is a directory: keep its name whole, '@' included.
     const local = std.mem.eql(u8, std.mem.trimEnd(u8, model, "/"), std.mem.trimEnd(u8, dir, "/"));
     const bare = if (local) model else if (std.mem.indexOfScalar(u8, model, '@')) |i| model[0..i] else model;

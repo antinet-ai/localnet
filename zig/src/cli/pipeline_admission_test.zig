@@ -123,7 +123,7 @@ test "models: a cached pipeline is listed with its kind and backend, a broken in
     try w.writeFile(io, .{ .sub_path = try std.fmt.allocPrint(a, "{s}/models--Org--Unknown/refs/main", .{root}), .data = bad_sha });
 
     var out: std.Io.Writer.Allocating = .init(a);
-    try std.testing.expectEqual(@as(u8, 0), try models.run(a, io, &out.writer, null, root, .{}, .{}));
+    try std.testing.expectEqual(@as(u8, 0), try models.run(a, io, &out.writer, null, root, .{ .all = true }, .{}));
     const text = out.written();
     try std.testing.expect(std.mem.indexOf(u8, text, "Org/Wan: WanPipeline (video pipeline, not served by this build yet)") != null);
     try std.testing.expect(std.mem.indexOf(u8, text, "Org/Unknown") == null);
@@ -155,7 +155,7 @@ test "models and info: a cached pipeline without refs/main is still found by the
     try writeCheckpoint(dir, io, a, wan);
 
     var out: std.Io.Writer.Allocating = .init(a);
-    try std.testing.expectEqual(@as(u8, 0), try models.run(a, io, &out.writer, null, root, .{}, .{}));
+    try std.testing.expectEqual(@as(u8, 0), try models.run(a, io, &out.writer, null, root, .{ .all = true }, .{}));
     try std.testing.expect(std.mem.indexOf(u8, out.written(), "Org/Fallback: WanPipeline (video pipeline, not served by this build yet)") != null);
 
     out.clearRetainingCapacity();
