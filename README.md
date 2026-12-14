@@ -16,7 +16,32 @@ On a Mac with Apple Silicon and macOS 13 or later:
 curl -fsSL https://raw.githubusercontent.com/antinet-ai/localnet/main/install.sh | sh
 ```
 
-Then run `lnet`. Releases are signed and notarized; the script checks each download's SHA-256 before it installs.
+Releases are signed and notarized; the script checks each download's SHA-256 before it installs.
+
+## Use
+
+```bash
+lnet pull tigin
+```
+
+```bash
+lnet chat tigin
+```
+
+`lnet run tigin` does the same. To serve it as an OpenAI-compatible API at `http://127.0.0.1:8080/v1`:
+
+```bash
+lnet serve tigin
+```
+
+`lnet models` lists the models and which are downloaded:
+
+| Name | Size | Model |
+|---|---|---|
+| `tigin` | 5.5 GB | Tigin-9B-Instruct: Turkish and English chat, built on Bilge-9B |
+| `t1` | 5.0 GB | Trendyol-LLM-8B-T1: Turkish chat that reasons |
+
+Each model comes under its own license, shown on its Hugging Face page. Any GGUF file works too: `lnet pull owner/repo:Q4_K_M`, then `lnet chat owner/repo:Q4_K_M`, or `lnet chat path/to/model.gguf`.
 
 ## Build from source
 
@@ -30,17 +55,7 @@ xcodebuild -downloadComponent MetalToolchain
 zig build native
 ```
 
-```bash
-./zig-out/native/bin/lnet start --check
-```
-
-`start --check` picks a catalog model that fits the Mac and serves it. It sends one test prompt, prints the reply and stops.
-
-To chat with a model in the terminal:
-
-```bash
-./zig-out/native/bin/lnet chat <model>
-```
+The built command is `./zig-out/native/bin/lnet`.
 
 ## Repository
 
