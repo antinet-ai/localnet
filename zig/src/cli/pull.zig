@@ -96,7 +96,10 @@ fn runWithProgress(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.
     var client = @import("pull_http.zig").client(a, io);
     defer client.deinit();
 
-    const sha = resolveRevision(a, &client, out, auth, repo, revision) catch |e| switch (e) {
+    // one GGUF file says only "pulling NAME" when it downloads, or that it is up to date
+    var quiet_buf: [256]u8 = undefined;
+    var quiet: std.Io.Writer.Discarding = .init(&quiet_buf);
+    const sha = resolveRevision(a, &client, if (quant != null) &quiet.writer else out, auth, repo, revision) catch |e| switch (e) {
         error.HubStatus => return 1,
         error.HubDenied => return auth.refuse(err_out, repo),
         error.BadRevision => {
@@ -233,7 +236,9 @@ fn pullGguf(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.Io.Writ
     if (found != 1) {
         if (names.items.len == 0) {
             try err_out.print("{s} has no GGUF file\n", .{repo});
-        } else try err_out.print("{s} has {d} GGUF files ending in {s}; pick one of:{s}\n", .{ repo, found, quant, names.items });
+        } else if (found == 0) {
+            try err_out.print("{s} has no {s} file; it has:{s}\n", .{ repo, quant, names.items });
+        } else try err_out.print("{s} has {d} files ending in {s}; name one of:{s}\n", .{ repo, found, quant, names.items });
         return 1;
     }
     const e = picked.?;
@@ -249,7 +254,8 @@ fn pullGguf(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.Io.Writ
     for ([_][]const u8{ blobs_dir, snapshot_dir, refs_dir }) |d| if (!try cacheFolder(a, io, err_out, auth, d, source)) return 1;
     const blob_name = try blobName(a, e);
     const blob_path = try std.fs.path.join(a, &.{ blobs_dir, blob_name });
-    if (single.cachedMatches(io, blob_path, e) catch false) {
+    const cached = single.cachedMatches(io, blob_path, e) catch false;
+    if (cached) {
         try linkIntoSnapshot(a, io, snapshot_dir, e.path, blob_name);
     } else {
         std.Io.Dir.cwd().deleteFile(io, blob_path) catch {};
@@ -263,7 +269,9 @@ fn pullGguf(a: Allocator, io: std.Io, out: *std.Io.Writer, err_out: *std.Io.Writ
         if (!fetched) return 1;
     }
     try publishRefs(a, io, refs_dir, revision, sha);
-    try out.print("{s} is ready: lnet chat {s}\n", .{ shown, shown });
+    if (cached) {
+        try out.print("{s} is up to date: lnet chat {s}\n", .{ shown, shown });
+    } else try out.print("{s} is ready: lnet chat {s}\n", .{ shown, shown });
     return 0;
 }
 
